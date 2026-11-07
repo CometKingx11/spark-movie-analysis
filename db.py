@@ -1,3 +1,4 @@
+import json
 import os
 
 import mysql.connector
@@ -16,7 +17,7 @@ def connect():
     )
 
 
-def import_ranking(manifest, rows):
+def import_ranking(manifest, rows, metrics=None):
     with connect() as db, db.cursor() as cursor:
         cursor.execute("""
             CREATE TABLE IF NOT EXISTS job_runs (
@@ -50,6 +51,15 @@ def import_ranking(manifest, rows):
                 FOREIGN KEY (run_id) REFERENCES job_runs(run_id)
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
         """)
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS analysis_results (
+                run_id VARCHAR(64) NOT NULL,
+                metric VARCHAR(40) NOT NULL,
+                payload JSON NOT NULL,
+                PRIMARY KEY (run_id, metric),
+                FOREIGN KEY (run_id) REFERENCES job_runs(run_id)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+        """)
         try:
             cursor.execute(
                 """
@@ -80,6 +90,12 @@ def import_ranking(manifest, rows):
         translated = [(manifest["run_id"], row["movieId"], row["title_zh"]) for row in rows if row.get("title_zh")]
         if translated:
             cursor.executemany("INSERT INTO movie_titles VALUES (%s, %s, %s)", translated)
+        if metrics:
+            cursor.executemany(
+                "INSERT INTO analysis_results (run_id, metric, payload) VALUES (%s, %s, %s)",
+                [(manifest["run_id"], key, json.dumps(value, ensure_ascii=False, allow_nan=False))
+                 for key, value in metrics.items()],
+            )
         db.commit()
         return True
 
@@ -107,4 +123,25 @@ def latest_ranking():
             {key: value for key, value in row.items() if key not in ("run_id", "application_id")}
             for row in rows
         ],
+    }
+
+
+def latest_analysis():
+    with connect() as db, db.cursor(dictionary=True) as cursor:
+        cursor.execute("""
+            SELECT r.run_id, r.application_id, a.metric, a.payload
+            FROM (
+                SELECT j.run_id, j.application_id FROM job_runs j
+                JOIN analysis_results o ON o.run_id = j.run_id AND o.metric = 'overview'
+                ORDER BY j.imported_at DESC, j.run_id DESC LIMIT 1
+            ) AS r
+            JOIN analysis_results a ON a.run_id = r.run_id
+        """)
+        rows = cursor.fetchall()
+    if not rows:
+        return {"run_id": None, "application_id": None, "metrics": {}}
+    return {
+        "run_id": rows[0]["run_id"],
+        "application_id": rows[0]["application_id"],
+        "metrics": {row["metric"]: json.loads(row["payload"]) for row in rows},
     }

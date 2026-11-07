@@ -25,7 +25,11 @@ SPARK = "/export/servers/spark-3.5.1/bin/spark-submit"
 PYTHON = "/usr/local/bin/python3.12"
 
 
-def run_spark(run_id, artifacts):
+def new_run_id(prefix):
+    return f"{prefix}-{datetime.now(timezone.utc):%Y%m%d-%H%M%S}-{uuid4().hex[:8]}"
+
+
+def run_spark(run_id, artifacts, job=JOB, job_args=()):
     target = os.getenv("SSH_TARGET", "root@192.168.121.160")
     key = Path(os.getenv("SSH_KEY", "~/.ssh/id_rsa_pyspark")).expanduser()
     ssh_options = [
@@ -35,14 +39,14 @@ def run_spark(run_id, artifacts):
     remote_code = f"{REMOTE}/code/{run_id}"
     remote_export = f"{REMOTE}/export/{run_id}"
     output = f"{HDFS_RUNS}/{run_id}"
-    job_snapshot = artifacts / JOB.name
-    job_snapshot.write_bytes(JOB.read_bytes())
+    job_snapshot = artifacts / job.name
+    job_snapshot.write_bytes(job.read_bytes())
     code_sha256 = hashlib.sha256(job_snapshot.read_bytes()).hexdigest()
 
     ssh = ["ssh", *ssh_options, target]
     scp = ["scp", *ssh_options]
     subprocess.run([*ssh, shlex.join(["mkdir", remote_code])], check=True)
-    subprocess.run([*scp, str(job_snapshot), f"{target}:{remote_code}/{JOB.name}"], check=True)
+    subprocess.run([*scp, str(job_snapshot), f"{target}:{remote_code}/{job.name}"], check=True)
 
     spark_command = [
         SPARK, "--master", "yarn", "--deploy-mode", "cluster",
@@ -56,7 +60,7 @@ def run_spark(run_id, artifacts):
         "--conf", "spark.sql.shuffle.partitions=2",
         "--conf", f"spark.yarn.appMasterEnv.PYSPARK_PYTHON={PYTHON}",
         "--conf", f"spark.executorEnv.PYSPARK_PYTHON={PYTHON}",
-        f"{remote_code}/{JOB.name}", INPUT, output, run_id, code_sha256,
+        f"{remote_code}/{job.name}", INPUT, output, run_id, code_sha256, *job_args,
     ]
     commands = [
         spark_command,
@@ -82,13 +86,13 @@ def read_result(directory):
     ]
 
 
-def verify_and_import(run_id, artifacts, reference):
+def verify_ranking(run_id, artifacts, reference, job=JOB):
     batch = artifacts / "batch"
     manifests = read_result(batch / "manifest")
     if len(manifests) != 1 or manifests[0]["run_id"] != run_id:
         raise ValueError("Spark manifest does not match the batch ID.")
     manifest = manifests[0]
-    if manifest["code_sha256"] != hashlib.sha256((artifacts / JOB.name).read_bytes()).hexdigest():
+    if manifest["code_sha256"] != hashlib.sha256((artifacts / job.name).read_bytes()).hexdigest():
         raise ValueError("Spark manifest does not match the submitted code snapshot.")
     rows = read_result(batch / "popular_movies")
 
@@ -123,8 +127,7 @@ def verify_and_import(run_id, artifacts, reference):
         ):
             raise ValueError(f"Spark result differs from the Windows CSV for movie {movie_id}.")
 
-    imported = import_ranking(manifest, rows)
-    print(f"{'Imported' if imported else 'Already imported'} {run_id} ({manifest['application_id']}). Verified {len(rows)} ranked movies.")
+    return manifest, rows
 
 
 def main():
@@ -137,14 +140,16 @@ def main():
         if not (reference / filename).is_file():
             parser.error(f"Missing reference CSV: {reference / filename}")
 
-    run_id = args.import_run or f"popular-{datetime.now(timezone.utc):%Y%m%d-%H%M%S}-{uuid4().hex[:8]}"
+    run_id = args.import_run or new_run_id("popular")
     if not re.fullmatch(r"popular-[0-9]{8}-[0-9]{6}-[0-9a-f]{8}", run_id):
         parser.error("Invalid batch ID.")
     artifacts = ROOT / "artifacts" / run_id
     if args.import_run is None:
         artifacts.mkdir(parents=True)
         run_spark(run_id, artifacts)
-    verify_and_import(run_id, artifacts, reference)
+    manifest, rows = verify_ranking(run_id, artifacts, reference)
+    imported = import_ranking(manifest, rows)
+    print(f"{'Imported' if imported else 'Already imported'} {run_id} ({manifest['application_id']}). Verified {len(rows)} ranked movies.")
 
 
 if __name__ == "__main__":
