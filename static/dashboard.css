@@ -1,0 +1,26 @@
+:root {
+  color: #172b2d;
+  background: #eef3f1;
+  font-family: "Microsoft YaHei", system-ui, sans-serif;
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+.frame { width: min(1050px, calc(100% - 2rem)); margin-inline: auto; }
+header { background: #173b3a; color: #d6ebe6; padding: 1rem 0; }
+.brand { color: white; font-weight: 700; margin-right: .5rem; }
+main { padding-bottom: 2rem; }
+.intro { padding: 2rem 0 1rem; }
+.eyebrow { color: #28665f; font-size: .8rem; font-weight: 700; letter-spacing: .12em; }
+h1 { font-size: clamp(2rem, 4vw, 3rem); margin: .2em 0; }
+h2 { font-size: 1.2rem; margin: 0 0 1rem; }
+.metadata { display: flex; flex-wrap: wrap; gap: 1rem 2rem; }
+.metadata dt { font-size: .8rem; color: #426361; margin-bottom: .2rem; }
+.metadata dd { margin: 0; font-family: ui-monospace, monospace; overflow-wrap: anywhere; }
+.card { background: white; border: 1px solid #d7e5e0; border-radius: .75rem; margin-bottom: 1rem; padding: 1.1rem; }
+#ranking-chart { height: 390px; width: 100%; }
+.table-wrap { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; }
+th, td { padding: .65rem .5rem; border-bottom: 1px solid #e1eae7; text-align: left; }
+thead th { background: #f4f8f7; }
+tbody th { font-weight: 500; }
+td:nth-child(3), td:nth-child(4) { font-variant-numeric: tabular-nums; }

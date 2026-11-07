@@ -1,0 +1,142 @@
+import argparse
+import csv
+import hashlib
+import json
+import math
+import os
+import re
+import shlex
+import subprocess
+from datetime import datetime, timezone
+from pathlib import Path
+from uuid import uuid4
+
+from dotenv import load_dotenv
+
+from db import import_ranking
+
+
+ROOT = Path(__file__).resolve().parent
+JOB = ROOT / "spark_jobs" / "popular_movies.py"
+INPUT = "hdfs://node01:9000/bishe/Movie_cxy/raw/ml-latest-small"
+HDFS_RUNS = "hdfs://node01:9000/bishe/Movie_cxy/runs"
+REMOTE = "/export/Movie_cxy"
+SPARK = "/export/servers/spark-3.5.1/bin/spark-submit"
+PYTHON = "/usr/local/bin/python3.12"
+
+
+def run_spark(run_id, artifacts):
+    target = os.getenv("SSH_TARGET", "root@192.168.121.160")
+    key = Path(os.getenv("SSH_KEY", "~/.ssh/id_rsa_pyspark")).expanduser()
+    ssh_options = [
+        "-i", str(key), "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes",
+        "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=10",
+    ]
+    remote_code = f"{REMOTE}/code/{run_id}"
+    remote_export = f"{REMOTE}/export/{run_id}"
+    output = f"{HDFS_RUNS}/{run_id}"
+    job_snapshot = artifacts / JOB.name
+    job_snapshot.write_bytes(JOB.read_bytes())
+    code_sha256 = hashlib.sha256(job_snapshot.read_bytes()).hexdigest()
+
+    ssh = ["ssh", *ssh_options, target]
+    scp = ["scp", *ssh_options]
+    subprocess.run([*ssh, shlex.join(["mkdir", remote_code])], check=True)
+    subprocess.run([*scp, str(job_snapshot), f"{target}:{remote_code}/{JOB.name}"], check=True)
+
+    spark_command = [
+        SPARK, "--master", "yarn", "--deploy-mode", "cluster",
+        "--name", f"Movie_cxy-{run_id}",
+        "--driver-memory", "512m", "--executor-memory", "512m",
+        "--num-executors", "1", "--executor-cores", "1",
+        "--conf", "spark.dynamicAllocation.enabled=false",
+        "--conf", "spark.driver.memoryOverhead=128",
+        "--conf", "spark.executor.memoryOverhead=128",
+        "--conf", "spark.yarn.maxAppAttempts=1",
+        "--conf", "spark.sql.shuffle.partitions=2",
+        "--conf", f"spark.yarn.appMasterEnv.PYSPARK_PYTHON={PYTHON}",
+        "--conf", f"spark.executorEnv.PYSPARK_PYTHON={PYTHON}",
+        f"{remote_code}/{JOB.name}", INPUT, output, run_id, code_sha256,
+    ]
+    commands = [
+        spark_command,
+        ["mkdir", remote_export],
+        ["/export/servers/hadoop-3.3.0/bin/hdfs", "dfs", "-get", output, f"{remote_export}/batch"],
+    ]
+    remote_script = "set -e\n" + "\n".join(shlex.join(command) for command in commands) + "\n"
+    log = artifacts / "submit.log"
+    print(f"Submitting {run_id}. Log: {log}", flush=True)
+    with log.open("wb") as stream:
+        subprocess.run([*ssh, "bash -s"], input=remote_script.encode(), stdout=stream, stderr=subprocess.STDOUT, check=True)
+    subprocess.run([*scp, "-r", f"{target}:{remote_export}/batch", str(artifacts)], check=True)
+
+
+def read_result(directory):
+    if not (directory / "_SUCCESS").is_file():
+        raise ValueError(f"Missing Spark completion marker: {directory}")
+    return [
+        json.loads(line)
+        for part in sorted(directory.glob("part-*.json"))
+        for line in part.read_text(encoding="utf-8").splitlines()
+        if line
+    ]
+
+
+def verify_and_import(run_id, artifacts, reference):
+    batch = artifacts / "batch"
+    manifests = read_result(batch / "manifest")
+    if len(manifests) != 1 or manifests[0]["run_id"] != run_id:
+        raise ValueError("Spark manifest does not match the batch ID.")
+    manifest = manifests[0]
+    if manifest["code_sha256"] != hashlib.sha256((artifacts / JOB.name).read_bytes()).hexdigest():
+        raise ValueError("Spark manifest does not match the submitted code snapshot.")
+    rows = read_result(batch / "popular_movies")
+
+    with (reference / "movies.csv").open(encoding="utf-8-sig", newline="") as source:
+        titles = {int(row["movieId"]): row["title"] for row in csv.DictReader(source)}
+    counts = {}
+    totals = {}
+    with (reference / "ratings.csv").open(encoding="utf-8-sig", newline="") as source:
+        for row in csv.DictReader(source):
+            movie_id = int(row["movieId"])
+            if movie_id in titles:
+                counts[movie_id] = counts.get(movie_id, 0) + 1
+                totals[movie_id] = totals.get(movie_id, 0) + float(row["rating"])
+
+    top_ids = sorted(counts, key=lambda movie_id: (-counts[movie_id], movie_id))[:10]
+    if [row["movieId"] for row in rows] != top_ids:
+        raise ValueError("Spark ranking differs from the Windows CSV ranking.")
+    for row, movie_id in zip(rows, top_ids, strict=True):
+        if (
+            row["title"] != titles[movie_id]
+            or row["rating_count"] != counts[movie_id]
+            or not math.isclose(row["average_rating"], totals[movie_id] / counts[movie_id], abs_tol=1e-9)
+        ):
+            raise ValueError(f"Spark result differs from the Windows CSV for movie {movie_id}.")
+
+    imported = import_ranking(manifest, rows)
+    print(f"{'Imported' if imported else 'Already imported'} {run_id} ({manifest['application_id']}). Verified {len(rows)} ranked movies.")
+
+
+def main():
+    load_dotenv(ROOT / ".env")
+    parser = argparse.ArgumentParser(description="Submit and import the Spark popular movies ranking.")
+    parser.add_argument("--import-run", help="Validate and import an existing batch from artifacts.")
+    args = parser.parse_args()
+    reference = Path(os.environ["MOVIELENS_REFERENCE_DIR"])
+    for filename in ("movies.csv", "ratings.csv"):
+        if not (reference / filename).is_file():
+            parser.error(f"Missing reference CSV: {reference / filename}")
+
+    run_id = args.import_run or f"popular-{datetime.now(timezone.utc):%Y%m%d-%H%M%S}-{uuid4().hex[:8]}"
+    if not re.fullmatch(r"popular-[0-9]{8}-[0-9]{6}-[0-9a-f]{8}", run_id):
+        parser.error("Invalid batch ID.")
+    artifacts = ROOT / "artifacts" / run_id
+    if args.import_run is None:
+        artifacts.mkdir(parents=True)
+        run_spark(run_id, artifacts)
+    verify_and_import(run_id, artifacts, reference)
+
+
+if __name__ == "__main__":
+    main()

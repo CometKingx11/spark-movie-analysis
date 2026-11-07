@@ -1,0 +1,7 @@
+.env
+.venv/
+__pycache__/
+artifacts/
+output/
+.playwright-cli/
+虚拟机SSH连接方式.txt
