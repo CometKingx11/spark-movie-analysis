@@ -123,6 +123,13 @@ def main():
         movies, ratings, tags, raw_rating_count = load_data(spark, input_path)
         metrics, catalog, users = compute_statistics(movies, ratings, tags, raw_rating_count)
         print("STATS_DONE", flush=True)
+        if stage == "users":
+            from user_analysis import cluster_users, compute_correlations
+
+            metrics["correlations"] = compute_correlations(users, catalog, tags)
+            print("CORRELATIONS_DONE", flush=True)
+            metrics["clustering"] = cluster_users(users)
+            print("CLUSTERING_DONE", flush=True)
 
         spark.createDataFrame(
             [(row["movieId"], row["title"], row["title_zh"], row["rating_count"], row["average_rating"])

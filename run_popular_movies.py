@@ -10,6 +10,7 @@ import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
+from zipfile import ZipFile
 
 from dotenv import load_dotenv
 
@@ -29,7 +30,15 @@ def new_run_id(prefix):
     return f"{prefix}-{datetime.now(timezone.utc):%Y%m%d-%H%M%S}-{uuid4().hex[:8]}"
 
 
-def run_spark(run_id, artifacts, job=JOB, job_args=()):
+def code_hash(artifacts, job):
+    digest = hashlib.sha256((artifacts / job.name).read_bytes())
+    archive = artifacts / "spark_modules.zip"
+    if archive.is_file():
+        digest.update(archive.read_bytes())
+    return digest.hexdigest()
+
+
+def run_spark(run_id, artifacts, job=JOB, job_args=(), job_modules=()):
     target = os.getenv("SSH_TARGET", "root@192.168.121.160")
     key = Path(os.getenv("SSH_KEY", "~/.ssh/id_rsa_pyspark")).expanduser()
     ssh_options = [
@@ -41,12 +50,19 @@ def run_spark(run_id, artifacts, job=JOB, job_args=()):
     output = f"{HDFS_RUNS}/{run_id}"
     job_snapshot = artifacts / job.name
     job_snapshot.write_bytes(job.read_bytes())
-    code_sha256 = hashlib.sha256(job_snapshot.read_bytes()).hexdigest()
+    archive = artifacts / "spark_modules.zip"
+    if job_modules:
+        with ZipFile(archive, "w") as bundle:
+            for module in job_modules:
+                bundle.write(module, arcname=module.name)
+    code_sha256 = code_hash(artifacts, job)
 
     ssh = ["ssh", *ssh_options, target]
     scp = ["scp", *ssh_options]
     subprocess.run([*ssh, shlex.join(["mkdir", remote_code])], check=True)
     subprocess.run([*scp, str(job_snapshot), f"{target}:{remote_code}/{job.name}"], check=True)
+    if job_modules:
+        subprocess.run([*scp, str(archive), f"{target}:{remote_code}/{archive.name}"], check=True)
 
     spark_command = [
         SPARK, "--master", "yarn", "--deploy-mode", "cluster",
@@ -60,8 +76,10 @@ def run_spark(run_id, artifacts, job=JOB, job_args=()):
         "--conf", "spark.sql.shuffle.partitions=2",
         "--conf", f"spark.yarn.appMasterEnv.PYSPARK_PYTHON={PYTHON}",
         "--conf", f"spark.executorEnv.PYSPARK_PYTHON={PYTHON}",
-        f"{remote_code}/{job.name}", INPUT, output, run_id, code_sha256, *job_args,
     ]
+    if job_modules:
+        spark_command.extend(["--py-files", f"{remote_code}/{archive.name}"])
+    spark_command.extend([f"{remote_code}/{job.name}", INPUT, output, run_id, code_sha256, *job_args])
     commands = [
         spark_command,
         ["mkdir", remote_export],
@@ -92,7 +110,7 @@ def verify_ranking(run_id, artifacts, reference, job=JOB):
     if len(manifests) != 1 or manifests[0]["run_id"] != run_id:
         raise ValueError("Spark manifest does not match the batch ID.")
     manifest = manifests[0]
-    if manifest["code_sha256"] != hashlib.sha256((artifacts / job.name).read_bytes()).hexdigest():
+    if manifest["code_sha256"] != code_hash(artifacts, job):
         raise ValueError("Spark manifest does not match the submitted code snapshot.")
     rows = read_result(batch / "popular_movies")
 

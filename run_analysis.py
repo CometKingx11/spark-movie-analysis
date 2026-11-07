@@ -57,11 +57,42 @@ def validate_metrics(metrics, reference):
         raise ValueError("Statistics do not reconcile with the Windows reference CSV files.")
 
 
+def validate_user_analysis(metrics):
+    correlations = metrics["correlations"]
+    expected = {
+        "user_activity": metrics["overview"]["users"],
+        "movie_tags_all": metrics["overview"]["rated_movies"],
+    }
+    for name, count in expected.items():
+        if correlations[name]["sample_size"] != count:
+            raise ValueError(f"Unexpected correlation sample size for {name}.")
+    for group in correlations.values():
+        if group["sample_size"] != len(group["points"]):
+            raise ValueError("Correlation sample size and scatter data differ.")
+        for name in ("spearman", "pearson"):
+            if not -1.0000001 <= group[name] <= 1.0000001:
+                raise ValueError(f"Invalid {name} coefficient.")
+
+    clustering = metrics["clustering"]
+    users = {row["userId"] for row in metrics["user_behavior"]}
+    assignments = clustering["assignments"]
+    if (
+        len(assignments) != len(users)
+        or {row["userId"] for row in assignments} != users
+        or Counter(row["group"] for row in assignments) !=
+            {row["group"]: row["users"] for row in clustering["groups"]}
+        or clustering["selected_k"] != len(clustering["groups"])
+        or {(row["k"], row["seed"]) for row in clustering["experiments"]} !=
+            {(k, seed) for k in range(2, 7) for seed in (42, 43)}
+    ):
+        raise ValueError("Clustering does not reconcile with the user population or experiment grid.")
+
+
 def main():
     load_dotenv(ROOT / ".env")
     parser = argparse.ArgumentParser(description="Submit and import the MovieLens analysis batch.")
     parser.add_argument("--import-run", help="Validate and import an existing batch from artifacts.")
-    parser.add_argument("--stage", default="stats", choices=["stats"])
+    parser.add_argument("--stage", default="users", choices=["stats", "users"])
     args = parser.parse_args()
     reference = Path(os.environ["MOVIELENS_REFERENCE_DIR"])
     run_id = args.import_run or new_run_id("analysis")
@@ -70,7 +101,8 @@ def main():
     artifacts = ROOT / "artifacts" / run_id
     if args.import_run is None:
         artifacts.mkdir(parents=True)
-        run_spark(run_id, artifacts, job=JOB, job_args=[args.stage])
+        modules = [JOB.with_name("user_analysis.py")] if args.stage == "users" else []
+        run_spark(run_id, artifacts, job=JOB, job_args=[args.stage], job_modules=modules)
     manifest, ranking = verify_ranking(run_id, artifacts, reference, job=JOB)
     result_rows = read_result(artifacts / "batch" / "metrics")
     metrics = {row["metric"]: json.loads(row["payload"]) for row in result_rows}
@@ -80,6 +112,8 @@ def main():
         if len(metrics) != len(result_rows) or metrics.get("popular") != normalized:
             raise ValueError("Analysis results do not match the published ranking.")
     validate_metrics(metrics, reference)
+    if manifest["stage"] == "users":
+        validate_user_analysis(metrics)
     for name in ("movies.csv", "ratings.csv", "tags.csv", "movies_zh.csv"):
         with (reference / name).open("rb") as source:
             manifest.setdefault("reference_sha256", {})[name] = hashlib.file_digest(source, "sha256").hexdigest()
