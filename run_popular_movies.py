@@ -94,6 +94,14 @@ def verify_and_import(run_id, artifacts, reference):
 
     with (reference / "movies.csv").open(encoding="utf-8-sig", newline="") as source:
         titles = {int(row["movieId"]): row["title"] for row in csv.DictReader(source)}
+    translated = {}
+    if manifest.get("format_version", 1) >= 2:
+        with (reference / "movies_zh.csv").open(encoding="utf-8-sig", newline="") as source:
+            for row in csv.DictReader(source):
+                movie_id = int(row["movieId"])
+                title = (row["titleZh"] or "").strip(" ")
+                if title:
+                    translated[movie_id] = min(title, translated.get(movie_id, title))
     counts = {}
     totals = {}
     with (reference / "ratings.csv").open(encoding="utf-8-sig", newline="") as source:
@@ -111,6 +119,7 @@ def verify_and_import(run_id, artifacts, reference):
             row["title"] != titles[movie_id]
             or row["rating_count"] != counts[movie_id]
             or not math.isclose(row["average_rating"], totals[movie_id] / counts[movie_id], abs_tol=1e-9)
+            or row.get("title_zh") != translated.get(movie_id)
         ):
             raise ValueError(f"Spark result differs from the Windows CSV for movie {movie_id}.")
 

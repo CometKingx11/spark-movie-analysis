@@ -9,14 +9,15 @@ chart.setOption({
     renderMode: "richText",
     formatter: ([point]) => {
       const movie = rows[point.dataIndex];
-      return movie.title + "\n评分次数 " + movie.rating_count + "\n平均评分 " + movie.average_rating.toFixed(2);
+      const title = movie.title_zh ? movie.title_zh + "\n" + movie.title : movie.title;
+      return title + "\n评分次数 " + movie.rating_count + "\n平均评分 " + movie.average_rating.toFixed(2);
     },
   },
   xAxis: {type: "value", minInterval: 1},
   yAxis: {
     type: "category",
     inverse: true,
-    data: rows.map((movie) => movie.title),
+    data: rows.map((movie) => movie.title_zh || movie.title),
     axisLabel: {width: compact ? 95 : 230, overflow: "truncate"},
   },
   series: [{

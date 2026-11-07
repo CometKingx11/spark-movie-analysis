@@ -33,7 +33,7 @@
             <thead><tr><th scope="col">名次</th><th scope="col">电影</th><th scope="col">评分次数</th><th scope="col">平均评分</th></tr></thead>
             <tbody>
               {% for movie in ranking.movies %}
-                <tr><td>{{ movie.rank_number }}</td><th scope="row">{{ movie.title }}</th><td>{{ movie.rating_count }}</td><td>{{ "%.2f"|format(movie.average_rating) }}</td></tr>
+                <tr><td>{{ movie.rank_number }}</td><th scope="row">{{ movie.title_zh or movie.title }}{% if movie.title_zh %}<small class="original-title">{{ movie.title }}</small>{% endif %}</th><td>{{ movie.rating_count }}</td><td>{{ "%.2f"|format(movie.average_rating) }}</td></tr>
               {% endfor %}
             </tbody>
           </table>

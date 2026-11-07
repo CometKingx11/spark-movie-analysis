@@ -41,6 +41,15 @@ def import_ranking(manifest, rows):
                 FOREIGN KEY (run_id) REFERENCES job_runs(run_id)
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
         """)
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS movie_titles (
+                run_id VARCHAR(64) NOT NULL,
+                movie_id INT NOT NULL,
+                title_zh VARCHAR(512) NOT NULL,
+                PRIMARY KEY (run_id, movie_id),
+                FOREIGN KEY (run_id) REFERENCES job_runs(run_id)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+        """)
         try:
             cursor.execute(
                 """
@@ -68,6 +77,9 @@ def import_ranking(manifest, rows):
                 for rank, row in enumerate(rows, start=1)
             ],
         )
+        translated = [(manifest["run_id"], row["movieId"], row["title_zh"]) for row in rows if row.get("title_zh")]
+        if translated:
+            cursor.executemany("INSERT INTO movie_titles VALUES (%s, %s, %s)", translated)
         db.commit()
         return True
 
@@ -76,12 +88,13 @@ def latest_ranking():
     with connect() as db, db.cursor(dictionary=True) as cursor:
         cursor.execute("""
             SELECT r.run_id, r.application_id, p.rank_number, p.movie_id,
-                   p.title, p.rating_count, p.average_rating
+                   p.title, t.title_zh, p.rating_count, p.average_rating
             FROM (
                 SELECT run_id, application_id FROM job_runs
                 ORDER BY imported_at DESC, run_id DESC LIMIT 1
             ) AS r
             JOIN popular_movies p ON p.run_id = r.run_id
+            LEFT JOIN movie_titles t ON t.run_id = p.run_id AND t.movie_id = p.movie_id
             ORDER BY p.rank_number
         """)
         rows = cursor.fetchall()

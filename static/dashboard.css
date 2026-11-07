@@ -23,4 +23,5 @@ table { width: 100%; border-collapse: collapse; }
 th, td { padding: .65rem .5rem; border-bottom: 1px solid #e1eae7; text-align: left; }
 thead th { background: #f4f8f7; }
 tbody th { font-weight: 500; }
+.original-title { display: block; color: #426361; }
 td:nth-child(3), td:nth-child(4) { font-variant-numeric: tabular-nums; }
