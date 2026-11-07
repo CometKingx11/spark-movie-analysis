@@ -1,21 +1,67 @@
-from flask import Flask, jsonify, render_template
+from flask import Flask, jsonify, render_template, request
 
 from db import latest_analysis, latest_ranking
 
 
 app = Flask(__name__)
+OVERVIEW_METRICS = (
+    "overview", "popular", "high_rated", "genres", "years", "rating_time",
+    "user_behavior", "tags", "rating_distribution", "correlations", "clustering", "als",
+)
 
 
 @app.get("/")
 def index():
+    snapshot = latest_analysis(metrics=("overview",))
+    if snapshot["run_id"]:
+        return render_template("analysis.html", analysis=snapshot)
     return render_template("index.html", ranking=latest_ranking())
 
 
 @app.get("/api/popular-movies")
 def popular_movies():
+    snapshot = latest_analysis(metrics=("popular",))
+    if snapshot["run_id"]:
+        movies = [
+            {"rank_number": rank, "movie_id": row["movieId"], "title": row["title"],
+             "title_zh": row.get("title_zh"), "rating_count": row["rating_count"],
+             "average_rating": row["average_rating"]}
+            for rank, row in enumerate(snapshot["metrics"]["popular"], start=1)
+        ]
+        return jsonify(run_id=snapshot["run_id"], application_id=snapshot["application_id"], movies=movies)
     return jsonify(latest_ranking())
 
 
 @app.get("/api/analysis")
 def analysis():
-    return jsonify(latest_analysis())
+    snapshot = latest_analysis(request.args.get("run"), OVERVIEW_METRICS)
+    if not snapshot["run_id"]:
+        return jsonify(error="未找到该分析批次。"), 404
+    return jsonify(snapshot)
+
+
+@app.get("/api/recommendations/<int:user_id>")
+def recommendations(user_id):
+    snapshot = latest_analysis(request.args.get("run"), ("recommendations",))
+    movies = snapshot["metrics"].get("recommendations", {}).get(str(user_id))
+    if movies is None:
+        return jsonify(error="未找到该用户的推荐，请输入已有的 MovieLens 用户编号。"), 404
+    return jsonify(run_id=snapshot["run_id"], user_id=user_id, movies=movies)
+
+
+@app.get("/api/catalog")
+def catalog():
+    snapshot = latest_analysis(request.args.get("run"), ("catalog",))
+    movies = snapshot["metrics"].get("catalog")
+    if movies is None:
+        return jsonify(error="此批次尚未包含电影目录。"), 404
+    query = request.args.get("q", "").strip().casefold()[:100]
+    if query:
+        movies = [row for row in movies
+                  if query in row["title"].casefold() or query in (row.get("title_zh") or "").casefold()]
+    page_size = 20
+    pages = max(1, (len(movies) + page_size - 1) // page_size)
+    page = min(pages, max(1, request.args.get("page", 1, type=int)))
+    start = (page - 1) * page_size
+    return jsonify(run_id=snapshot["run_id"], total=len(movies), page=page, pages=pages,
+                   movies=movies[start:start + page_size])

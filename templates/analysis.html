@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MovieLens 电影数据分析</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='4' fill='%23173b3a'/%3E%3Cpath d='M5 17h4v2H5zm0-5h9v2H5zm0-5h14v2H5z' fill='white'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="{{ url_for('static', filename='dashboard.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='analysis.css') }}">
+  <script src="{{ url_for('static', filename='vendor/echarts.min.js') }}" defer></script>
+  <script src="{{ url_for('static', filename='analysis.js') }}" defer></script>
+</head>
+<body>
+  <header><div class="frame masthead"><div><span class="brand">MovieLens</span> 电影数据分析</div><span class="masthead-note">Spark 分布式计算</span></div></header>
+  <nav aria-label="分析导航" class="navigation">
+    <div class="frame">
+      <button type="button" data-page="overview" aria-current="page">数据概览</button>
+      <button type="button" data-page="films">电影与评分</button>
+      <button type="button" data-page="users">用户洞察</button>
+      <button type="button" data-page="recommend">个性化推荐</button>
+      <button type="button" data-page="catalog">电影目录</button>
+    </div>
+  </nav>
+
+  <main class="frame" id="dashboard" data-run="{{ analysis.run_id }}">
+    <p id="load-status" role="status">正在读取分析结果…</p>
+
+    <section data-view="overview">
+      <div class="intro">
+        <p class="eyebrow">数据概览</p>
+        <h1>MovieLens 电影数据分析</h1>
+        <p>浏览评分、电影类型、用户群体和基于历史评分生成的电影推荐。</p>
+      </div>
+      {% set summary = analysis.metrics.overview %}
+      <div class="summary">
+        <div><span>目录电影</span><strong>{{ "{:,}".format(summary.movies) }}</strong><small>{{ "{:,}".format(summary.rated_movies) }} 部有评分</small></div>
+        <div><span>有效评分</span><strong>{{ "{:,}".format(summary.ratings) }}</strong><small>原始评分 {{ "{:,}".format(summary.raw_ratings) }} 条</small></div>
+        <div><span>历史用户</span><strong>{{ "{:,}".format(summary.users) }}</strong><small>MovieLens 匿名用户编号</small></div>
+        <div><span>中文片名</span><strong>{{ "{:,}".format(summary.translated_movies) }}</strong><small>缺少中文名时显示原名</small></div>
+      </div>
+      <section class="card">
+        <h2>热门电影 Top 10</h2>
+        <p class="hint">按评分次数排名。条形图和明细使用同一批统计结果。</p>
+        <div id="popular-chart" class="chart chart-tall" role="img" aria-label="热门电影评分次数"></div>
+        <div id="popular-table" class="table-wrap"></div>
+      </section>
+    </section>
+
+    <section data-view="films" hidden>
+      <div class="intro"><p class="eyebrow">基础统计</p><h1>电影与评分</h1><p>比较高分榜、类型、上映年代、评分习惯和常见标签。</p></div>
+      <section class="card">
+        <h2>高分电影 Top 10</h2><p class="hint">至少有 50 条评分，再按平均评分从高到低排名。</p>
+        <div id="high-chart" class="chart chart-tall" role="img" aria-label="高分电影平均评分"></div>
+        <div id="high-table" class="table-wrap"></div>
+      </section>
+      <div class="pair">
+        <section class="card"><h2>电影类型</h2><p class="hint">一部电影可以计入多个类型。</p><div id="genre-chart" class="chart chart-tall" role="img" aria-label="各类型电影数量"></div></section>
+        <section class="card"><h2>评分分布</h2><p class="hint">每 0.5 分一个档位。</p><div id="distribution-chart" class="chart" role="img" aria-label="评分档位分布"></div></section>
+      </div>
+      <section class="card"><h2>上映年份</h2><p class="hint" id="year-note"></p><div id="year-chart" class="chart" role="img" aria-label="按上映年份统计电影数量"></div></section>
+      <section class="card"><h2>评分时间</h2><p class="hint">时间统一使用 UTC。热力图按星期和小时汇总。</p><div id="heat-chart" class="chart" role="img" aria-label="UTC 星期与小时热力图"></div><div id="month-chart" class="chart" role="img" aria-label="每月评分次数"></div></section>
+      <section class="card"><h2>常见标签 Top 50</h2><p class="hint">同一标签短语统一大小写和空白后统计。</p><div id="tags-table" class="table-wrap scroll-table"></div></section>
+    </section>
+
+    <section data-view="users" hidden>
+      <div class="intro"><p class="eyebrow">用户洞察</p><h1>评分行为与用户分群</h1><p>查看个人评分特征，以及变量之间的关系。</p></div>
+      <section class="card">
+        <h2>用户评分行为</h2>
+        <label for="behavior-user">MovieLens 用户编号</label>
+        <select id="behavior-user"></select>
+        <div id="behavior-table" class="table-wrap"></div>
+      </section>
+      <section class="card">
+        <h2>相关性分析</h2>
+        <label for="correlation-select">对照变量</label>
+        <select id="correlation-select">
+          <option value="user_activity">用户活跃度与均分</option>
+          <option value="movie_tags_all">标签量与均分 · 全部已评分电影</option>
+          <option value="movie_tags_at_least_20">标签量与均分 · 至少 20 条评分</option>
+        </select>
+        <p id="correlation-summary" class="hint"></p>
+        <div id="correlation-chart" class="chart chart-tall" role="img" aria-label="相关性散点图"></div>
+      </section>
+      <section class="card">
+        <h2>K-means 用户分群</h2><p class="hint" id="cluster-note"></p>
+        <div class="pair">
+          <div id="cluster-chart" class="chart" role="img" aria-label="各群体用户数量"></div>
+          <div id="silhouette-chart" class="chart" role="img" aria-label="各 K 值轮廓系数"></div>
+        </div>
+        <div id="cluster-table" class="table-wrap"></div>
+        <p class="hint">群体编号按组内平均评分次数从低到高排列。表中使用特征的原始量纲。</p>
+      </section>
+    </section>
+
+    <section data-view="recommend" hidden>
+      <div class="intro"><p class="eyebrow">ALS 协同过滤</p><h1>个性化电影推荐</h1><p>选择 MovieLens 中已有的匿名用户，查看为其生成的五部未评分电影。</p></div>
+      <section class="card">
+        <h2>查询推荐</h2>
+        <form id="recommend-form" class="controls">
+          <label for="recommend-user">用户编号</label>
+          <input id="recommend-user" type="number" min="1" value="1" required>
+          <button type="submit">查看推荐</button>
+        </form>
+        <p id="recommend-status" role="status"></p>
+        <div id="recommend-table" class="table-wrap"></div>
+      </section>
+      <section class="card">
+        <h2>模型实验</h2><p class="hint" id="als-note"></p>
+        <div id="als-test" class="table-wrap"></div>
+        <h3>验证集参数比较</h3><div id="als-validation" class="table-wrap"></div>
+      </section>
+    </section>
+
+    <section data-view="catalog" hidden>
+      <div class="intro"><p class="eyebrow">电影目录</p><h1>搜索电影</h1><p>按中文名或原名查找，查看上映年份、类型、评分次数和均分。</p></div>
+      <section class="card">
+        <form class="controls" id="catalog-form">
+          <label for="catalog-search">片名</label>
+          <input id="catalog-search" type="search" maxlength="100" placeholder="例如 阿甘正传">
+          <button type="submit">搜索</button>
+        </form>
+        <p id="catalog-status" role="status"></p><div id="catalog-table" class="table-wrap"></div>
+        <div class="controls pagination"><button type="button" id="catalog-prev">上一页</button><button type="button" id="catalog-next">下一页</button></div>
+      </section>
+    </section>
+
+    <footer>
+      <span>运行批次 <code>{{ analysis.run_id }}</code></span>
+      <span>YARN 应用 <code>{{ analysis.application_id }}</code></span>
+    </footer>
+  </main>
+</body>
+</html>

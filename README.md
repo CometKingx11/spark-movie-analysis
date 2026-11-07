@@ -1,25 +1,51 @@
 # 基于 Spark 的电影数据分析
 
-第一阶段实现 MovieLens 热门榜。按评分次数降序取前十，次数相同时按电影 ID 升序，均分显示两位小数。Spark 在 YARN 上计算，Windows 验证并导入 MySQL，Flask 和 ECharts 提供展示。
+系统读取 MovieLens 数据，在 Spark/YARN 上完成十一项分析和 ALS 推荐。Windows 校验 Spark 结果后按批次导入 MySQL，由 Flask 和本地 ECharts 展示。
+
+| 页面 | 功能 |
+| --- | --- |
+| 数据概览 | 电影、评分和用户总量，热门电影 Top 10 |
+| 电影与评分 | 高分榜、类型、上映年份、UTC 评分时间、常见标签和评分分布 |
+| 用户洞察 | 按用户查看评分行为、两项相关性、K-means 聚类及 K 值比较 |
+| 个性化推荐 | 已有用户的 Top 5 未评分电影、ALS 测试与调参结果 |
+| 电影目录 | 按中文名和原名检索、分页、类型和评分信息 |
 
 ## 在 Windows 运行
 
-在项目目录执行。首次运行需已有可访问的本机 MySQL 库 `spark_movie_cxy`，并在 `.env` 中填写连接信息。可以从 `.env.example` 复制配置模板。
+已导入完整批次时，在项目目录执行以下命令，然后访问 `http://127.0.0.1:5000/`。
+
+```powershell
+.\.venv\Scripts\python.exe -m flask --app app run --port 5000
+```
+
+新环境需要 Python 3.12、可访问的本机 MySQL 库 `spark_movie_cxy`、到 `node01` 的 SSH 登录权限，以及运行中的 HDFS/YARN。使用 `.env.example` 创建 `.env`，填写本机 MySQL 连接信息、SSH 入口和 Windows 参考 CSV 路径。
 
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe run_popular_movies.py
+.\.venv\Scripts\python.exe run_analysis.py
 .\.venv\Scripts\python.exe -m flask --app app run --port 5000
 ```
 
-浏览器访问 `http://127.0.0.1:5000/`。接口为 `GET /api/popular-movies`。
+`run_analysis.py` 提交完整批次。排查阶段可以使用 `--stage stats` 单跑八项基础统计，或用 `--stage users` 同时计算相关性和聚类。页面优先读取最新完整批次。旧的 `run_popular_movies.py` 可以继续单独验证热门榜链路。
 
-## 路径与批次
+已经回传到 Windows 的批次可用 `run_analysis.py --import-run <run_id>` 重新核对和导入。重复导入不会新增同一批次。数据校验和片名回退规则见 [实验与验收记录](实验与验收记录.md)。
 
-- HDFS 输入位于 `/bishe/Movie_cxy/raw/ml-latest-small/`，输出位于 `/bishe/Movie_cxy/runs/<run_id>/`。
+## 部署位置与批次
+
+- HDFS 输入为 `hdfs://node01:9000/bishe/Movie_cxy/raw/ml-latest-small/`，输出为 `hdfs://node01:9000/bishe/Movie_cxy/runs/<run_id>/`。
 - `node01` 在 `/export/Movie_cxy/code/<run_id>/` 接收作业，在 `/export/Movie_cxy/export/<run_id>/` 导出结果。
-- Windows 的 `artifacts/<run_id>/` 保留提交日志、实际提交的代码、Spark 榜单和批次信息。
-- 导入前会使用 Windows 原始 CSV 独立核对十条记录的顺序、评分次数和均分。同一批次可用 `python run_popular_movies.py --import-run <run_id>` 重新验证和导入。
+- Windows 的 `artifacts/<run_id>/` 保留提交日志、实际提交的代码、Spark 原始结果和经核对的批次信息。
+- MySQL 在同一事务里导入批次、榜单和分析数据。页面上的分析、目录、推荐通过运行批次绑定。
+- 环境版本、配置文件和集群资源见 [1107 查看虚拟机](1107查看虚拟机.md)。
 
-页面使用本地 Apache ECharts 发行文件，可离线渲染。许可文件与发行文件位于 `static/vendor/`。
+## 查询接口
+
+| 接口 | 返回内容 |
+| --- | --- |
+| `GET /api/analysis?run=<run_id>` | 概览、八项统计、相关性、聚类和 ALS 评价 |
+| `GET /api/popular-movies` | 当前展示批次的热门榜 |
+| `GET /api/recommendations/<user_id>?run=<run_id>` | 已有用户的 5 部未评分电影 |
+| `GET /api/catalog?run=<run_id>&q=<片名>&page=1` | 按中英文名搜索的电影目录 |
+
+查询参数 `run` 省略时使用当前展示批次。ECharts 发行文件和许可保存在 `static/vendor/`。Git 提交使用描述阶段成果的中文标题。

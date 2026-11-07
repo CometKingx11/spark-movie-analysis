@@ -126,17 +126,27 @@ def latest_ranking():
     }
 
 
-def latest_analysis():
+def latest_analysis(run_id=None, metrics=None):
+    metric_filter = ""
+    params = [run_id, run_id]
+    if metrics:
+        metric_filter = "WHERE a.metric IN (" + ", ".join(["%s"] * len(metrics)) + ")"
+        params.extend(metrics)
     with connect() as db, db.cursor(dictionary=True) as cursor:
-        cursor.execute("""
+        cursor.execute(f"""
             SELECT r.run_id, r.application_id, a.metric, a.payload
             FROM (
                 SELECT j.run_id, j.application_id FROM job_runs j
                 JOIN analysis_results o ON o.run_id = j.run_id AND o.metric = 'overview'
-                ORDER BY j.imported_at DESC, j.run_id DESC LIMIT 1
+                LEFT JOIN analysis_results f ON f.run_id = j.run_id AND f.metric = 'recommendations'
+                LEFT JOIN analysis_results c ON c.run_id = j.run_id AND c.metric = 'clustering'
+                WHERE (%s IS NULL OR j.run_id = %s)
+                ORDER BY (f.run_id IS NOT NULL) DESC, (c.run_id IS NOT NULL) DESC,
+                         j.imported_at DESC, j.run_id DESC LIMIT 1
             ) AS r
             JOIN analysis_results a ON a.run_id = r.run_id
-        """)
+            {metric_filter}
+        """, params)
         rows = cursor.fetchall()
     if not rows:
         return {"run_id": None, "application_id": None, "metrics": {}}
