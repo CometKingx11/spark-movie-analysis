@@ -123,13 +123,27 @@ def main():
         movies, ratings, tags, raw_rating_count = load_data(spark, input_path)
         metrics, catalog, users = compute_statistics(movies, ratings, tags, raw_rating_count)
         print("STATS_DONE", flush=True)
-        if stage == "users":
+        if stage in ("users", "all"):
             from user_analysis import cluster_users, compute_correlations
 
             metrics["correlations"] = compute_correlations(users, catalog, tags)
             print("CORRELATIONS_DONE", flush=True)
             metrics["clustering"] = cluster_users(users)
             print("CLUSTERING_DONE", flush=True)
+        if stage == "all":
+            from recommendations import evaluate_models, recommend_movies
+
+            users.unpersist()
+            tags.unpersist()
+            history, model, metrics["als"] = evaluate_models(ratings)
+            metrics["recommendations"] = {}
+            for row in recommend_movies(model, history, catalog):
+                metrics["recommendations"].setdefault(str(row.pop("userId")), []).append(row)
+            history.unpersist()
+            metrics["catalog"] = records(catalog.select(
+                "movieId", "title", "title_zh", "year", "genres", "rating_count", "average_rating",
+            ).orderBy("movieId"))
+            print("RECOMMENDATIONS_DONE", flush=True)
 
         spark.createDataFrame(
             [(row["movieId"], row["title"], row["title_zh"], row["rating_count"], row["average_rating"])

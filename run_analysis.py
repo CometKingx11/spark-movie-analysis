@@ -2,6 +2,7 @@ import argparse
 import csv
 import hashlib
 import json
+import math
 import os
 import re
 from collections import Counter
@@ -88,11 +89,53 @@ def validate_user_analysis(metrics):
         raise ValueError("Clustering does not reconcile with the user population or experiment grid.")
 
 
+def validate_recommendations(metrics, reference):
+    with (reference / "ratings.csv").open(encoding="utf-8-sig", newline="") as source:
+        seen = {(int(row["userId"]), int(row["movieId"])) for row in csv.DictReader(source)}
+    catalog = {row["movieId"]: row for row in metrics["catalog"]}
+    recommendations = metrics["recommendations"]
+    users = {str(user) for user, _ in seen}
+    if (
+        users != recommendations.keys()
+        or len(catalog) != metrics["overview"]["movies"]
+        or sum(bool(row.get("title_zh")) for row in catalog.values()) != metrics["overview"]["translated_movies"]
+    ):
+        raise ValueError("The catalog or recommendation population does not match the source.")
+    for user, rows in recommendations.items():
+        if len(rows) != 5 or len({row["movieId"] for row in rows}) != 5:
+            raise ValueError(f"Expected five unique recommendations for user {user}.")
+        if [row["rank"] for row in rows] != list(range(1, 6)):
+            raise ValueError(f"Unexpected recommendation ranks for user {user}.")
+        for row in rows:
+            movie = catalog[row["movieId"]]
+            if (
+                (int(user), row["movieId"]) in seen
+                or row["title"] != movie["title"]
+                or row.get("title_zh") != movie.get("title_zh")
+                or not math.isfinite(row["prediction"])
+                or not 0.5 <= row["display_rating"] <= 5.0
+            ):
+                raise ValueError(f"Invalid recommendation for user {user}.")
+
+    experiment = metrics["als"]
+    counts = experiment["split_counts"]
+    if sum(counts.values()) != len(seen) or any(count <= 0 for count in counts.values()):
+        raise ValueError("The ALS split does not reconcile with the user–movie population.")
+    for row, split in [(row, "validation") for row in experiment["validation"]] + [(experiment["test"], "test")]:
+        if (
+            not 0 < row["predicted"] <= row["total"] == counts[split]
+            or not math.isclose(row["coverage"], row["predicted"] / row["total"])
+            or any(not math.isfinite(row[key]) or row[key] < 0
+                   for key in ("rmse", "mae", "baseline_rmse", "baseline_mae"))
+        ):
+            raise ValueError(f"Invalid ALS experiment metrics for {split}.")
+
+
 def main():
     load_dotenv(ROOT / ".env")
     parser = argparse.ArgumentParser(description="Submit and import the MovieLens analysis batch.")
     parser.add_argument("--import-run", help="Validate and import an existing batch from artifacts.")
-    parser.add_argument("--stage", default="users", choices=["stats", "users"])
+    parser.add_argument("--stage", default="all", choices=["stats", "users", "all"])
     args = parser.parse_args()
     reference = Path(os.environ["MOVIELENS_REFERENCE_DIR"])
     run_id = args.import_run or new_run_id("analysis")
@@ -101,7 +144,9 @@ def main():
     artifacts = ROOT / "artifacts" / run_id
     if args.import_run is None:
         artifacts.mkdir(parents=True)
-        modules = [JOB.with_name("user_analysis.py")] if args.stage == "users" else []
+        modules = [JOB.with_name("user_analysis.py")] if args.stage in ("users", "all") else []
+        if args.stage == "all":
+            modules.append(JOB.with_name("recommendations.py"))
         run_spark(run_id, artifacts, job=JOB, job_args=[args.stage], job_modules=modules)
     manifest, ranking = verify_ranking(run_id, artifacts, reference, job=JOB)
     result_rows = read_result(artifacts / "batch" / "metrics")
@@ -112,8 +157,10 @@ def main():
         if len(metrics) != len(result_rows) or metrics.get("popular") != normalized:
             raise ValueError("Analysis results do not match the published ranking.")
     validate_metrics(metrics, reference)
-    if manifest["stage"] == "users":
+    if manifest["stage"] in ("users", "all"):
         validate_user_analysis(metrics)
+    if manifest["stage"] == "all":
+        validate_recommendations(metrics, reference)
     for name in ("movies.csv", "ratings.csv", "tags.csv", "movies_zh.csv"):
         with (reference / name).open("rb") as source:
             manifest.setdefault("reference_sha256", {})[name] = hashlib.file_digest(source, "sha256").hexdigest()
