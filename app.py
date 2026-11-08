@@ -62,7 +62,10 @@ def catalog():
     if query:
         movies = [row for row in movies
                   if query in row["title"].casefold() or query in (row.get("title_zh") or "").casefold()]
-    page_size = 20
+    # 限制每页返回量，并保留原有调用方省略参数时的 20 条默认值。
+    page_size = request.args.get("page_size", 20, type=int)
+    if page_size not in (10, 20, 50, 100):
+        page_size = 20
     pages = max(1, (len(movies) + page_size - 1) // page_size)
     page = min(pages, max(1, request.args.get("page", 1, type=int)))
     start = (page - 1) * page_size

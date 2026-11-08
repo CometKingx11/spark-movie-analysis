@@ -292,13 +292,13 @@ function updateCatalogPagination(result) {
   byId("catalog-next").disabled = page >= pages;
 
   const input = byId("catalog-page");
-  if (!input) return;
-  byId("catalog-page-info").textContent = pages
-    ? "第 " + page + " 页 / 共 " + pages + " 页"
-    : result ? "共 0 页" : "";
+  if (!byId("catalog-page-size")) return;
+  byId("catalog-total").textContent = "共 " + (result?.total.toLocaleString() ?? "—") + " 项";
+  byId("catalog-page-info").textContent = pages ? page : "—";
+  byId("catalog-pages").textContent = result ? pages : "—";
   input.max = pages || 1;
-  input.value = pages ? page : "";
-  input.disabled = byId("catalog-jump-button").disabled = pages <= 1;
+  input.value = "";
+  input.disabled = pages <= 1;
 }
 
 async function loadCatalog() {
@@ -307,7 +307,9 @@ async function loadCatalog() {
   byId("catalog-status").textContent = "正在读取电影目录…";
   updateCatalogPagination();
   try {
-    const result = await api("/api/catalog", {q: catalogQuery, page: catalogPage});
+    const result = await api("/api/catalog", {
+      q: catalogQuery, page: catalogPage, page_size: byId("catalog-page-size")?.value ?? 20,
+    });
     if (request !== catalogRequest) return;
     catalogPage = result.page;
     byId("catalog-status").textContent = result.total ? "共 " + result.total.toLocaleString()
@@ -336,6 +338,10 @@ function renderCatalog() {
   });
   byId("catalog-prev").addEventListener("click", () => { catalogPage -= 1; loadCatalog(); });
   byId("catalog-next").addEventListener("click", () => { catalogPage += 1; loadCatalog(); });
+  byId("catalog-page-size")?.addEventListener("change", () => {
+    catalogPage = 1;
+    loadCatalog();
+  });
   byId("catalog-jump")?.addEventListener("submit", (event) => {
     event.preventDefault();
     catalogPage = byId("catalog-page").valueAsNumber;

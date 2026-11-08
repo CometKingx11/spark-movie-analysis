@@ -140,14 +140,30 @@
           <button type="submit">搜索</button>
         </form>
         <p id="catalog-status" role="status"></p><div id="catalog-table" class="table-wrap"></div>
-        <div class="controls pagination" role="group" aria-label="电影目录分页">
-          <span id="catalog-page-info"></span>
-          <button type="button" id="catalog-prev" disabled>上一页</button>
-          <button type="button" id="catalog-next" disabled>下一页</button>
-          <form class="controls" id="catalog-jump">
-            <label for="catalog-page">页码</label>
-            <input id="catalog-page" type="number" min="1" step="1" inputmode="numeric" required disabled>
-            <button type="submit" id="catalog-jump-button" disabled>跳转</button>
+        <div class="controls pagination" id="catalog-pagination" role="group" aria-label="电影目录分页">
+          <span id="catalog-total">共 — 项</span>
+          <div class="pagination-nav">
+            <button type="button" id="catalog-prev" aria-label="上一页" disabled>
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3.5 5.5 8l4.5 4.5"/></svg>
+            </button>
+            <span id="catalog-page-info" aria-current="page" aria-label="当前页">—</span>
+            <span aria-hidden="true">/</span>
+            <span id="catalog-pages" aria-label="总页数">—</span>
+            <button type="button" id="catalog-next" aria-label="下一页" disabled>
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg>
+            </button>
+          </div>
+          <select id="catalog-page-size" aria-label="每页条数">
+            <option value="10">10 条/页</option>
+            <option value="20">20 条/页</option>
+            <option value="50">50 条/页</option>
+            <option value="100">100 条/页</option>
+          </select>
+          <form class="pagination-jump" id="catalog-jump">
+            <label for="catalog-page">跳至</label>
+            <input id="catalog-page" type="number" min="1" step="1" inputmode="numeric"
+                   aria-label="跳至页码" title="输入页码后按回车" required disabled>
+            <span>页</span>
           </form>
         </div>
       </section>

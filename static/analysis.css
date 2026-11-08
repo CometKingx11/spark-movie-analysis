@@ -27,8 +27,44 @@ details.card code { overflow-wrap: anywhere; }
 input, select { max-width: 100%; padding: .45rem .55rem; border: 1px solid #9fb8b0; border-radius: .35rem; color: #172b2d; background: #fff; }
 #recommend-user { width: 7.5rem; }
 .pagination { margin-top: 1rem; justify-content: flex-end; }
-#catalog-page-info { white-space: nowrap; }
-#catalog-page { width: 5rem; }
+#catalog-pagination { gap: .65rem; color: #222; }
+#catalog-total { white-space: nowrap; }
+.pagination-nav, .pagination-jump { display: flex; align-items: center; gap: .65rem; white-space: nowrap; }
+.pagination-nav button {
+  display: grid;
+  place-items: center;
+  width: 2rem;
+  height: 2.75rem;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+}
+.pagination-nav button:not(:disabled):hover { background: #f0f1f0; }
+.pagination-nav button:disabled { background: transparent; color: #b9b9b9; }
+.pagination-nav svg { width: 1rem; height: 1rem; fill: none; stroke: currentColor; stroke-width: 1.4; }
+#catalog-pagination #catalog-page-info,
+#catalog-page-size,
+#catalog-pagination #catalog-page {
+  height: 2.75rem;
+  border: 1px solid #d9d9d9;
+  border-radius: .5rem;
+  background-color: #fff;
+  color: inherit;
+}
+#catalog-pagination #catalog-page-info { display: grid; place-items: center; width: 4.25rem; }
+#catalog-pagination #catalog-page { width: 4.25rem; text-align: center; appearance: textfield; }
+#catalog-page::-webkit-inner-spin-button, #catalog-page::-webkit-outer-spin-button { appearance: none; margin: 0; }
+#catalog-page-size {
+  appearance: none;
+  width: 8rem;
+  padding-inline: .85rem 1.75rem;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='m3 6 5 5 5-5' fill='none' stroke='%23999' stroke-width='1.4'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right .75rem center;
+  background-size: 1rem;
+}
+#catalog-pagination #catalog-page:disabled { background-color: #f6f6f6; }
 footer { color: #426361; display: flex; gap: .65rem 1.3rem; flex-wrap: wrap; font-size: .8rem; padding-top: 1rem; overflow-wrap: anywhere; }
 @media (max-width: 720px) {
   .summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
