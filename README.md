@@ -29,7 +29,7 @@ python -m venv .venv
 
 `run_analysis.py` 提交完整批次。排查阶段可以使用 `--stage stats` 单跑八项基础统计，或用 `--stage users` 同时计算相关性和聚类。页面优先读取最新完整批次。旧的 `run_popular_movies.py` 可以继续单独验证热门榜链路。
 
-已经回传到 Windows 的批次可用 `run_analysis.py --import-run <run_id>` 重新核对和导入。重复导入不会新增同一批次。数据校验和片名回退规则见 [实验与验收记录](实验与验收记录.md)。
+已经回传到 Windows 的批次可用 `run_analysis.py --import-run <run_id>` 重新核对和导入。重复导入不会新增同一批次。数据校验和片名回退规则见 [实验与验收记录](docs/实验与验收记录.md)。
 
 ## 部署位置与批次
 
@@ -37,7 +37,8 @@ python -m venv .venv
 - `node01` 在 `/export/Movie_cxy/code/<run_id>/` 接收作业，在 `/export/Movie_cxy/export/<run_id>/` 导出结果。
 - Windows 的 `artifacts/<run_id>/` 保留提交日志、实际提交的代码、Spark 原始结果和经核对的批次信息。
 - MySQL 在同一事务里导入批次、榜单和分析数据。页面上的分析、目录、推荐通过运行批次绑定。
-- 环境版本、配置文件和集群资源见 [1107 查看虚拟机](1107查看虚拟机.md)。
+- 环境版本、配置文件和集群资源见 [集群环境](docs/集群环境.md)。
+- 端到端数据流见[系统流程图](docs/系统流程图.md)。
 
 ## 查询接口
 
