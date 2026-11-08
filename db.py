@@ -60,6 +60,7 @@ def import_ranking(manifest, rows, metrics=None):
                 FOREIGN KEY (run_id) REFERENCES job_runs(run_id)
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
         """)
+        # 表结构先准备好，再在一次事务中写入批次、榜单、片名和指标。
         try:
             cursor.execute(
                 """
@@ -73,6 +74,7 @@ def import_ranking(manifest, rows, metrics=None):
             if error.errno != 1062:
                 raise
             cursor.execute("SELECT application_id, code_sha256 FROM job_runs WHERE run_id = %s", (manifest["run_id"],))
+            # 批次号、YARN 应用和代码摘要一致才视为重复导入，其他唯一键冲突继续报错。
             if cursor.fetchone() != (manifest["application_id"], manifest["code_sha256"]):
                 raise
             return False
@@ -127,6 +129,8 @@ def latest_ranking():
 
 
 def latest_analysis(run_id=None, metrics=None):
+    # 先选批次再取指标。未指定批次时优先显示含推荐和聚类的完整结果，
+    # 避免排查时新导入的统计批次覆盖已有的答辩页面。
     metric_filter = ""
     params = [run_id, run_id]
     if metrics:

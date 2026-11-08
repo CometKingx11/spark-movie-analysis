@@ -22,6 +22,7 @@ def read_csv(spark, path, schema, multiline=False):
 
 
 def load_data(spark, path):
+    # 先把中文映射压成每部电影一条记录，避免后续连接放大电影数和评分数。
     titles = (
         read_csv(spark, f"{path}/movies_zh.csv",
                  "movieId INT, tmdbId STRING, titleZh STRING, overviewZh STRING, posterUrl STRING, source STRING",
@@ -39,6 +40,7 @@ def load_data(spark, path):
     )
     ids = movies.select("movieId")
     raw_ratings = read_csv(spark, f"{path}/ratings.csv", "userId INT, movieId INT, rating DOUBLE, timestamp LONG")
+    # 半连接仅检查电影编号是否存在。按整条事件去重，保留同一用户在不同时点的评分。
     ratings = (
         raw_ratings.where("userId > 0 AND timestamp >= 0 AND rating BETWEEN 0.5 AND 5 AND rating * 2 = FLOOR(rating * 2)")
         .join(ids, "movieId", "left_semi").dropDuplicates().cache()
@@ -61,6 +63,7 @@ def compute_statistics(movies, ratings, tags, raw_rating_count):
         F.count("*").alias("rating_count"), F.sum("rating").alias("rating_sum"),
         F.avg("rating").alias("average_rating"),
     )
+    # 以目录为主表保留未评分电影，评分数记为 0，均分保留为空。
     catalog = movies.join(by_movie, "movieId", "left").fillna(0, ["rating_count"]).cache()
     users = ratings.groupBy("userId").agg(
         F.count("*").alias("rating_count"), F.avg("rating").alias("average_rating"),
@@ -83,6 +86,7 @@ def compute_statistics(movies, ratings, tags, raw_rating_count):
         F.desc("average_rating"), F.desc("rating_count"), "movieId",
     ).limit(10)
 
+    # 类型和年份均分以原始评分条数为权重，避免只有一条评分的电影与热门电影权重相同。
     def aggregate(frame, group):
         return frame.groupBy(group).agg(
             F.count("*").alias("movie_count"), F.sum("rating_count").alias("rating_count"),
@@ -96,6 +100,7 @@ def compute_statistics(movies, ratings, tags, raw_rating_count):
     for row in genre_rows:
         row["label"] = GENRES.get(row["genre"], row["genre"])
     year_rows = records(aggregate(catalog.where("year IS NOT NULL"), "year").orderBy("year"))
+    # Spark 的星期编号从周日 1 开始，热力图将其转换成从周一 0 开始的索引。
     timed = ratings.withColumn("utc_time", F.timestamp_seconds("timestamp"))
     heatmap = records(timed.groupBy(
         F.pmod(F.dayofweek("utc_time") + 5, F.lit(7)).alias("weekday"),
@@ -145,6 +150,7 @@ def main():
             ).orderBy("movieId"))
             print("RECOMMENDATIONS_DONE", flush=True)
 
+        # 单独导出热门榜供本机 CSV 复算校验，再保存页面所需的分项 JSON 和批次清单。
         spark.createDataFrame(
             [(row["movieId"], row["title"], row["title_zh"], row["rating_count"], row["average_rating"])
              for row in metrics["popular"]],

@@ -1,4 +1,5 @@
 const dashboard = document.querySelector("#dashboard");
+// 导航切换及后续查询始终使用首页指定的批次，避免跨批次混读图表和推荐。
 const run = dashboard.dataset.run;
 const byId = (id) => document.getElementById(id);
 const number = (value, digits = 0) => value == null ? "—" : Number(value).toFixed(digits);
@@ -147,6 +148,7 @@ function renderFilms() {
   });
   lineChart("month-chart", metrics.rating_time.monthly.map((row) => row.month),
     metrics.rating_time.monthly.map((row) => row.count), "每月评分次数");
+  // Flask 进程可能还在使用旧模板。图表容器缺失时，已有明细表仍可独立渲染。
   if (byId("tags-chart")) {
     const topTags = metrics.tags.slice(0, 10);
     horizontalBars("tags-chart", topTags.map((row) => row.tag), topTags.map((row) => row.count),
@@ -242,6 +244,7 @@ function renderUsers() {
 }
 
 async function loadRecommendations(userId) {
+  // 用户连续提交时，仅允许最后一次请求更新推荐表和提示。
   const request = ++recommendRequest;
   byId("recommend-status").textContent = "正在读取推荐…";
   byId("recommend-table").replaceChildren();
@@ -282,6 +285,7 @@ function renderRecommendations() {
 }
 
 async function loadCatalog() {
+  // 搜索词变化和翻页共用请求序号，较早的响应不能覆盖新的目录结果。
   const request = ++catalogRequest;
   byId("catalog-status").textContent = "正在读取电影目录…";
   for (const id of ["catalog-prev", "catalog-next"]) byId(id).disabled = true;
@@ -331,6 +335,7 @@ function showPage(page) {
     if (button.dataset.page === page) button.setAttribute("aria-current", "page");
     else button.removeAttribute("aria-current");
   });
+  // ECharts 需要可见容器才能取得尺寸。首次打开时初始化，再次进入时按容器重新调整。
   if (!rendered.has(page)) {
     pages[page]();
     rendered.add(page);

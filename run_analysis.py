@@ -19,6 +19,7 @@ JOB = ROOT / "spark_jobs" / "analysis.py"
 
 
 def validate_metrics(metrics, reference):
+    # 在本机用 CSV 和 Python 重算可核对指标，UTC 分箱与高分榜的样本门槛需与 Spark 口径一致。
     with (reference / "movies.csv").open(encoding="utf-8-sig", newline="") as source:
         movies = list(csv.DictReader(source))
     with (reference / "ratings.csv").open(encoding="utf-8-sig", newline="") as source:
@@ -74,6 +75,7 @@ def validate_user_analysis(metrics):
             if not -1.0000001 <= group[name] <= 1.0000001:
                 raise ValueError(f"Invalid {name} coefficient.")
 
+    # 分群明细必须完整覆盖用户，各组人数要与汇总及预定的 K、种子实验组合一致。
     clustering = metrics["clustering"]
     users = {row["userId"] for row in metrics["user_behavior"]}
     assignments = clustering["assignments"]
@@ -90,6 +92,7 @@ def validate_user_analysis(metrics):
 
 
 def validate_recommendations(metrics, reference):
+    # 原始用户与电影组合是历史排除的依据，每个已知用户必须恰好有五部不同的未评分电影。
     with (reference / "ratings.csv").open(encoding="utf-8-sig", newline="") as source:
         seen = {(int(row["userId"]), int(row["movieId"])) for row in csv.DictReader(source)}
     catalog = {row["movieId"]: row for row in metrics["catalog"]}
@@ -148,11 +151,12 @@ def main():
         if args.stage == "all":
             modules.append(JOB.with_name("recommendations.py"))
         run_spark(run_id, artifacts, job=JOB, job_args=[args.stage], job_modules=modules)
+    # 新提交与历史回放走同一条校验链路，后续校验范围由 Spark 清单中实际完成的阶段决定。
     manifest, ranking = verify_ranking(run_id, artifacts, reference, job=JOB)
     result_rows = read_result(artifacts / "batch" / "metrics")
     metrics = {row["metric"]: json.loads(row["payload"]) for row in result_rows}
     if len(metrics) != len(result_rows) or metrics.get("popular") != ranking:
-        # Spark may omit null fields in the standalone ranking JSON.
+        # Spark 单独写榜单时可能省略空值字段，补齐 title_zh 后再比较两份榜单。
         normalized = [{**row, "title_zh": row.get("title_zh")} for row in ranking]
         if len(metrics) != len(result_rows) or metrics.get("popular") != normalized:
             raise ValueError("Analysis results do not match the published ranking.")
@@ -161,6 +165,7 @@ def main():
         validate_user_analysis(metrics)
     if manifest["stage"] == "all":
         validate_recommendations(metrics, reference)
+    # 记录独立复核使用的 CSV 摘要，方便核对结果、源文件和提交代码是否对应同一批次。
     for name in ("movies.csv", "ratings.csv", "tags.csv", "movies_zh.csv"):
         with (reference / name).open("rb") as source:
             manifest.setdefault("reference_sha256", {})[name] = hashlib.file_digest(source, "sha256").hexdigest()

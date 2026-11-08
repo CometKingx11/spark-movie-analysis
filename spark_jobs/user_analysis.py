@@ -12,6 +12,7 @@ from pyspark.sql import functions as F
 def correlation(frame, key, x, y):
     points = [row.asDict() for row in frame.select(key, x, y).orderBy(key).collect()]
     result = {"sample_size": len(points), "x": x, "y": y, "points": points}
+    # Spearman 与 Pearson 共用同一对输入列，保证系数、散点和样本量对应同一批样本。
     vectors = VectorAssembler(inputCols=[x, y], outputCol="features").transform(frame).select("features").cache()
     try:
         for method in ("spearman", "pearson"):
@@ -23,6 +24,7 @@ def correlation(frame, key, x, y):
 
 
 def compute_correlations(users, catalog, tags):
+    # 标签先按电影聚合，避免逐条连接标签时重复计入电影评分。没有标签的已评分电影记为 0。
     movie_tags = tags.groupBy("movieId").agg(F.count("*").alias("tag_count"))
     rated_movies = catalog.where("rating_count > 0").join(movie_tags, "movieId", "left").fillna(0, ["tag_count"]).cache()
     try:
@@ -38,6 +40,7 @@ def compute_correlations(users, catalog, tags):
 
 
 def cluster_users(users):
+    # 评分次数长尾明显，先压缩计数再统一量纲，使距离同时反映活跃度、均分和方差。
     raw = VectorAssembler(
         inputCols=["log_count", "average_rating", "variance"], outputCol="unscaled",
     ).transform(users.withColumn("log_count", F.log1p("rating_count")))
@@ -47,6 +50,7 @@ def cluster_users(users):
     experiments = []
     members = {}
     sample_size = features.count()
+    # 向上取整后，最小群体的人数至少占总样本的 2%。
     min_group_size = ceil(sample_size * 0.02)
     try:
         for k in range(2, 7):
@@ -78,6 +82,8 @@ def cluster_users(users):
         }
         for k, runs in sorted(by_k.items())
     ]
+    # 两个种子都达标的 K 优先参与比较。没有达标方案时，在全部 K 中按轮廓系数比较。
+    # 与最佳平均分相差不超过 0.02 时选较小的 K，再选该 K 得分最高的种子。
     eligible = [row for row in comparison if row["size_threshold_met"]] or comparison
     best_mean = max(row["mean_silhouette"] for row in eligible)
     selected = min((row for row in eligible if best_mean - row["mean_silhouette"] <= 0.02), key=lambda row: row["k"])
@@ -88,6 +94,7 @@ def cluster_users(users):
         grouped[row["prediction"]].append(row)
     groups = []
     assignments = []
+    # K-means 的原始类别编号随训练变化。展示按组内评分次数排序，并汇总原始量纲。
     for number, (_, group) in enumerate(
         sorted(grouped.items(), key=lambda item: (mean(row["rating_count"] for row in item[1]), item[0])),
         start=1,

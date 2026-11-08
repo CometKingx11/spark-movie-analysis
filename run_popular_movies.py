@@ -31,6 +31,7 @@ def new_run_id(prefix):
 
 
 def code_hash(artifacts, job):
+    # 对实际提交的入口快照与依赖包计算摘要，允许源码后续更新后仍可验证历史批次。
     digest = hashlib.sha256((artifacts / job.name).read_bytes())
     archive = artifacts / "spark_modules.zip"
     if archive.is_file():
@@ -64,6 +65,7 @@ def run_spark(run_id, artifacts, job=JOB, job_args=(), job_modules=()):
     if job_modules:
         subprocess.run([*scp, str(archive), f"{target}:{remote_code}/{archive.name}"], check=True)
 
+    # Driver 和 executor 都在 YARN 侧运行，分别配置虚拟机上的 Python 解释器。
     spark_command = [
         SPARK, "--master", "yarn", "--deploy-mode", "cluster",
         "--name", f"Movie_cxy-{run_id}",
@@ -85,6 +87,7 @@ def run_spark(run_id, artifacts, job=JOB, job_args=(), job_modules=()):
         ["mkdir", remote_export],
         ["/export/servers/hadoop-3.3.0/bin/hdfs", "dfs", "-get", output, f"{remote_export}/batch"],
     ]
+    # Spark 提交失败就停止远程脚本，只有成功导出到独立批次目录后才回传本机。
     remote_script = "set -e\n" + "\n".join(shlex.join(command) for command in commands) + "\n"
     log = artifacts / "submit.log"
     print(f"Submitting {run_id}. Log: {log}", flush=True)
@@ -94,6 +97,7 @@ def run_spark(run_id, artifacts, job=JOB, job_args=(), job_modules=()):
 
 
 def read_result(directory):
+    # 只读取带 Spark 提交标记的输出。未完成的分片不能进入验证和入库。
     if not (directory / "_SUCCESS").is_file():
         raise ValueError(f"Missing Spark completion marker: {directory}")
     return [
@@ -133,6 +137,7 @@ def verify_ranking(run_id, artifacts, reference, job=JOB):
                 counts[movie_id] = counts.get(movie_id, 0) + 1
                 totals[movie_id] = totals.get(movie_id, 0) + float(row["rating"])
 
+    # 用本机 CSV 独立重算排序和均分，避免只靠清单就接受内容错误的结果。
     top_ids = sorted(counts, key=lambda movie_id: (-counts[movie_id], movie_id))[:10]
     if [row["movieId"] for row in rows] != top_ids:
         raise ValueError("Spark ranking differs from the Windows CSV ranking.")

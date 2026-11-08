@@ -12,6 +12,7 @@ OVERVIEW_METRICS = (
 
 @app.get("/")
 def index():
+    # 有完整概览时使用分析界面，只导入了热门榜时保留单榜入口。
     snapshot = latest_analysis(metrics=("overview",))
     if snapshot["run_id"]:
         return render_template("analysis.html", analysis=snapshot)
@@ -34,6 +35,7 @@ def popular_movies():
 
 @app.get("/api/analysis")
 def analysis():
+    # 首页把运行批次交给浏览器，后续图表和查询都能读取同一快照。
     snapshot = latest_analysis(request.args.get("run"), OVERVIEW_METRICS)
     if not snapshot["run_id"]:
         return jsonify(error="未找到该分析批次。"), 404
@@ -55,6 +57,7 @@ def catalog():
     movies = snapshot["metrics"].get("catalog")
     if movies is None:
         return jsonify(error="此批次尚未包含电影目录。"), 404
+    # 先按原名和中文片名做不区分大小写的匹配，再限制页码并切片。
     query = request.args.get("q", "").strip().casefold()[:100]
     if query:
         movies = [row for row in movies
