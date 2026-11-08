@@ -147,6 +147,11 @@ function renderFilms() {
   });
   lineChart("month-chart", metrics.rating_time.monthly.map((row) => row.month),
     metrics.rating_time.monthly.map((row) => row.count), "每月评分次数");
+  if (byId("tags-chart")) {
+    const topTags = metrics.tags.slice(0, 10);
+    horizontalBars("tags-chart", topTags.map((row) => row.tag), topTags.map((row) => row.count),
+      ([point]) => point.name + " · " + point.value + " 次");
+  }
   showTable("tags-table", ["名次", "标签", "出现次数"], metrics.tags.map((row, index) => [index + 1, row.tag, row.count]));
 }
 
@@ -174,6 +179,15 @@ function renderUsers() {
     byId("correlation-summary").textContent = "样本量 " + group.sample_size.toLocaleString()
       + " · Spearman " + number(group.spearman, 3) + " · Pearson " + number(group.pearson, 3)
       + "。相关系数描述关联程度。";
+    const interpretation = byId("correlation-interpretation");
+    if (interpretation) {
+      interpretation.hidden = selector.value === "user_activity";
+      const allMovies = metrics.correlations.movie_tags_all;
+      const screenedMovies = metrics.correlations.movie_tags_at_least_20;
+      interpretation.textContent = "全样本 Spearman 为 " + number(allMovies.spearman, 3)
+        + "，至少 20 条评分的样本为 " + number(screenedMovies.spearman, 3)
+        + "。筛选改变了样本构成，应结合样本量比较关联。";
+    }
     draw("correlation-chart", {
       grid: {left: 55, right: 28, top: 30, bottom: 55},
       xAxis: {type: "value", name: xLabel, nameLocation: "middle", nameGap: 30},
@@ -189,9 +203,14 @@ function renderUsers() {
   showCorrelation();
 
   const cluster = metrics.clustering;
-  byId("cluster-note").textContent = "选定 K = " + cluster.selected_k + " · 轮廓系数 "
-    + number(cluster.silhouette, 3) + " · " + cluster.sample_size + " 名用户。各 K 值用两个随机种子复跑。";
-  horizontalBars("cluster-chart", cluster.groups.map((row) => "群体 " + row.group), cluster.groups.map((row) => row.users));
+  const selected = cluster.comparison.find((row) => row.k === cluster.selected_k);
+  byId("cluster-note").textContent = "选定 K = " + cluster.selected_k
+    + " · 平均轮廓系数 " + number(selected?.mean_silhouette, 3)
+    + " · 最终轮廓系数 " + number(cluster.silhouette, 3) + " · " + cluster.sample_size + " 名用户。"
+    + "每个 K 用两个随机种子复跑，优先比较两次均达到最小群体人数的方案。"
+    + "平均轮廓系数与最高值相差不超过 0.02 时，选较小的 K。";
+  const groupLabels = cluster.groups.map((row) => "群体 " + row.group);
+  horizontalBars("cluster-chart", groupLabels, cluster.groups.map((row) => row.users));
   draw("silhouette-chart", {
     legend: {data: ["平均轮廓系数", "种子 42", "种子 43"]},
     grid: {left: 50, right: 24, top: 42, bottom: 35},
@@ -201,6 +220,22 @@ function renderUsers() {
       ...[42, 43].map((seed) => ({type: "line", name: "种子 " + seed,
         data: cluster.experiments.filter((row) => row.seed === seed).map((row) => row.silhouette)}))],
   });
+  const mostActive = cluster.groups.at(-1);
+  const clusterInterpretation = byId("cluster-interpretation");
+  if (mostActive && clusterInterpretation) {
+    clusterInterpretation.textContent = "群体 " + mostActive.group + " 平均评分次数最多，为 "
+      + number(mostActive.average_count, 1) + " 次。"
+      + "平均分反映打分高低，评分方差反映同一用户给分的波动。";
+  }
+  for (const [id, field, digits] of [
+    ["cluster-count-chart", "average_count", 1],
+    ["cluster-rating-chart", "average_rating", 2],
+    ["cluster-variance-chart", "average_variance", 3],
+  ]) {
+    if (!byId(id)) continue;
+    horizontalBars(id, groupLabels, cluster.groups.map((row) => Number(number(row[field], digits))),
+      ([point]) => point.name + " · " + number(point.value, digits));
+  }
   showTable("cluster-table", ["群体", "用户数", "平均评分次数", "平均评分", "平均评分方差"],
     cluster.groups.map((row) => ["群体 " + row.group, row.users, number(row.average_count, 1),
       number(row.average_rating, 2), number(row.average_variance, 3)]));
@@ -214,7 +249,7 @@ async function loadRecommendations(userId) {
     const result = await api("/api/recommendations/" + userId);
     if (request !== recommendRequest) return;
     byId("recommend-status").textContent = "用户 " + result.user_id + " 的 " + result.movies.length + " 条推荐";
-    showTable("recommend-table", ["名次", "电影", "预测评分"], result.movies.map((row) => [
+    showTable("recommend-table", ["名次", "电影", "预测评分（展示上限 5.00）"], result.movies.map((row) => [
       row.rank, movieName(row), number(row.display_rating, 2),
     ]));
   } catch (error) {

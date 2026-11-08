@@ -38,6 +38,12 @@
         <div><span>历史用户</span><strong>{{ "{:,}".format(summary.users) }}</strong><small>MovieLens 匿名用户编号</small></div>
         <div><span>中文片名</span><strong>{{ "{:,}".format(summary.translated_movies) }}</strong><small>缺少中文名时显示原名</small></div>
       </div>
+      <details class="card">
+        <summary>数据与计算说明</summary>
+        <p>数据来自 MovieLens ml-latest-small 的电影、评分、标签和外部编号文件。评分次数反映数据集中的评分活跃度，评分时间按 UTC 汇总。</p>
+        <p>PySpark 从 HDFS 读取数据，在 YARN 上离线完成统计、聚类和推荐。结果回传后写入 MySQL，由 Flask 按批次提供给 ECharts。</p>
+        <p class="hint">当前运行批次 <code>{{ analysis.run_id }}</code> · YARN 应用 <code>{{ analysis.application_id }}</code></p>
+      </details>
       <section class="card">
         <h2>热门电影 Top 10</h2>
         <p class="hint">按评分次数排名。条形图和明细使用同一批统计结果。</p>
@@ -59,7 +65,12 @@
       </div>
       <section class="card"><h2>上映年份</h2><p class="hint" id="year-note"></p><div id="year-chart" class="chart" role="img" aria-label="按上映年份统计电影数量"></div></section>
       <section class="card"><h2>评分时间</h2><p class="hint">时间统一使用 UTC。热力图按星期和小时汇总。</p><div id="heat-chart" class="chart" role="img" aria-label="UTC 星期与小时热力图"></div><div id="month-chart" class="chart" role="img" aria-label="每月评分次数"></div></section>
-      <section class="card"><h2>常见标签 Top 50</h2><p class="hint">同一标签短语统一大小写和空白后统计。</p><div id="tags-table" class="table-wrap scroll-table"></div></section>
+      <section class="card">
+        <h2>常见标签 Top 10</h2>
+        <p class="hint">同一标签短语统一大小写和空白后统计。下表保留前 50 项明细。</p>
+        <div id="tags-chart" class="chart chart-tall" role="img" aria-label="前十个标签的出现次数"></div>
+        <div id="tags-table" class="table-wrap scroll-table"></div>
+      </section>
     </section>
 
     <section data-view="users" hidden>
@@ -79,6 +90,7 @@
           <option value="movie_tags_at_least_20">标签量与均分 · 至少 20 条评分</option>
         </select>
         <p id="correlation-summary" class="hint"></p>
+        <p id="correlation-interpretation" class="hint" hidden></p>
         <div id="correlation-chart" class="chart chart-tall" role="img" aria-label="相关性散点图"></div>
       </section>
       <section class="card">
@@ -87,8 +99,15 @@
           <div id="cluster-chart" class="chart" role="img" aria-label="各群体用户数量"></div>
           <div id="silhouette-chart" class="chart" role="img" aria-label="各 K 值轮廓系数"></div>
         </div>
+        <h3>群体评分特征对比</h3>
+        <p class="hint" id="cluster-interpretation"></p>
+        <div class="cluster-features">
+          <section><h4>平均评分次数</h4><div id="cluster-count-chart" class="chart chart-compact" role="img" aria-label="各群体平均评分次数"></div></section>
+          <section><h4>平均评分</h4><div id="cluster-rating-chart" class="chart chart-compact" role="img" aria-label="各群体平均评分"></div></section>
+          <section><h4>平均评分方差</h4><div id="cluster-variance-chart" class="chart chart-compact" role="img" aria-label="各群体平均评分方差"></div></section>
+        </div>
         <div id="cluster-table" class="table-wrap"></div>
-        <p class="hint">群体编号按组内平均评分次数从低到高排列。表中使用特征的原始量纲。</p>
+        <p class="hint">群体编号按组内平均评分次数从低到高排列。图表使用各特征的原始量纲。</p>
       </section>
     </section>
 
@@ -101,6 +120,7 @@
           <input id="recommend-user" type="number" min="1" value="1" required>
           <button type="submit">查看推荐</button>
         </form>
+        <p class="hint">名次按 ALS 原始预测分排列。表中显示分限制在 0.50～5.00，达到展示上限的电影仍按原始预测分排序。</p>
         <p id="recommend-status" role="status"></p>
         <div id="recommend-table" class="table-wrap"></div>
       </section>

@@ -14,6 +14,11 @@ button, input, select { font: inherit; }
 .hint { color: #4b6461; line-height: 1.6; }
 .chart { width: 100%; height: 300px; }
 .chart-tall { height: 385px; }
+.chart-compact { height: 160px; }
+.cluster-features { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 245px), 1fr)); gap: .85rem; }
+.cluster-features h4 { margin: 0 0 .4rem; }
+details.card summary { cursor: pointer; font-weight: 700; }
+details.card code { overflow-wrap: anywhere; }
 .pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .85rem; }
 .scroll-table { max-height: 24rem; overflow-y: auto; }
 .controls { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; }
@@ -25,6 +30,6 @@ input, select { max-width: 100%; padding: .45rem .55rem; border: 1px solid #9fb8
 footer { color: #426361; display: flex; gap: .65rem 1.3rem; flex-wrap: wrap; font-size: .8rem; padding-top: 1rem; overflow-wrap: anywhere; }
 @media (max-width: 720px) {
   .summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .pair { grid-template-columns: 1fr; }
+  .pair { grid-template-columns: minmax(0, 1fr); }
   .masthead-note { display: none; }
 }
