@@ -284,19 +284,35 @@ function renderRecommendations() {
       percent(row.coverage), number(row.train_seconds, 1)]));
 }
 
+function updateCatalogPagination(result) {
+  const page = result?.page ?? 1;
+  // API 对空结果仍返回 1 页供页码计算，界面显示 0 页并停用导航。
+  const pages = result?.total ? result.pages : 0;
+  byId("catalog-prev").disabled = page <= 1;
+  byId("catalog-next").disabled = page >= pages;
+
+  const input = byId("catalog-page");
+  if (!input) return;
+  byId("catalog-page-info").textContent = pages
+    ? "第 " + page + " 页 / 共 " + pages + " 页"
+    : result ? "共 0 页" : "";
+  input.max = pages || 1;
+  input.value = pages ? page : "";
+  input.disabled = byId("catalog-jump-button").disabled = pages <= 1;
+}
+
 async function loadCatalog() {
   // 搜索词变化和翻页共用请求序号，较早的响应不能覆盖新的目录结果。
   const request = ++catalogRequest;
   byId("catalog-status").textContent = "正在读取电影目录…";
-  for (const id of ["catalog-prev", "catalog-next"]) byId(id).disabled = true;
+  updateCatalogPagination();
   try {
     const result = await api("/api/catalog", {q: catalogQuery, page: catalogPage});
     if (request !== catalogRequest) return;
     catalogPage = result.page;
     byId("catalog-status").textContent = result.total ? "共 " + result.total.toLocaleString()
       + " 部 · 第 " + result.page + " / " + result.pages + " 页" : "没有找到匹配的电影。";
-    byId("catalog-prev").disabled = result.page <= 1;
-    byId("catalog-next").disabled = result.page >= result.pages;
+    updateCatalogPagination(result);
     const labels = new Map(metrics.genres.map((row) => [row.genre, row.label]));
     showTable("catalog-table", ["电影", "上映年份", "类型", "评分次数", "平均评分"],
       result.movies.map((row) => [
@@ -320,6 +336,11 @@ function renderCatalog() {
   });
   byId("catalog-prev").addEventListener("click", () => { catalogPage -= 1; loadCatalog(); });
   byId("catalog-next").addEventListener("click", () => { catalogPage += 1; loadCatalog(); });
+  byId("catalog-jump")?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    catalogPage = byId("catalog-page").valueAsNumber;
+    loadCatalog();
+  });
   loadCatalog();
 }
 

@@ -26,7 +26,9 @@ details.card code { overflow-wrap: anywhere; }
 .controls button:disabled { background: #e6eeeb; color: #4b6461; border-color: #d7e5e0; cursor: default; }
 input, select { max-width: 100%; padding: .45rem .55rem; border: 1px solid #9fb8b0; border-radius: .35rem; color: #172b2d; background: #fff; }
 #recommend-user { width: 7.5rem; }
-.pagination { margin-top: 1rem; }
+.pagination { margin-top: 1rem; justify-content: flex-end; }
+#catalog-page-info { white-space: nowrap; }
+#catalog-page { width: 5rem; }
 footer { color: #426361; display: flex; gap: .65rem 1.3rem; flex-wrap: wrap; font-size: .8rem; padding-top: 1rem; overflow-wrap: anywhere; }
 @media (max-width: 720px) {
   .summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }

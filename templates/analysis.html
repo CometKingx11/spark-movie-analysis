@@ -140,7 +140,16 @@
           <button type="submit">搜索</button>
         </form>
         <p id="catalog-status" role="status"></p><div id="catalog-table" class="table-wrap"></div>
-        <div class="controls pagination"><button type="button" id="catalog-prev">上一页</button><button type="button" id="catalog-next">下一页</button></div>
+        <div class="controls pagination" role="group" aria-label="电影目录分页">
+          <span id="catalog-page-info"></span>
+          <button type="button" id="catalog-prev" disabled>上一页</button>
+          <button type="button" id="catalog-next" disabled>下一页</button>
+          <form class="controls" id="catalog-jump">
+            <label for="catalog-page">页码</label>
+            <input id="catalog-page" type="number" min="1" step="1" inputmode="numeric" required disabled>
+            <button type="submit" id="catalog-jump-button" disabled>跳转</button>
+          </form>
+        </div>
       </section>
     </section>
 
