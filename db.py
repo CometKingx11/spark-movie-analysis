@@ -6,13 +6,17 @@ from dotenv import load_dotenv
 
 
 def connect():
+    options = connection_options()
+    return mysql.connector.connect(database=os.getenv("MYSQL_DATABASE") or "spark_movie_cxy", **options)
+
+
+def connection_options():
     load_dotenv()
-    return mysql.connector.connect(
+    return dict(
         host=os.getenv("MYSQL_HOST", "127.0.0.1"),
         port=int(os.getenv("MYSQL_PORT", "3306")),
         user=os.getenv("MYSQL_USER", "root"),
         password=os.getenv("MYSQL_PASSWORD", ""),
-        database="spark_movie_cxy",
         connection_timeout=5,
     )
 

@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parent
 JOB = ROOT / "spark_jobs" / "popular_movies.py"
 INPUT = "hdfs://node01:9000/bishe/Movie_cxy/raw/ml-latest-small"
 HDFS_RUNS = "hdfs://node01:9000/bishe/Movie_cxy/runs"
+HDFS = "/export/servers/hadoop-3.3.0/bin/hdfs"
 REMOTE = "/export/Movie_cxy"
 SPARK = "/export/servers/spark-3.5.1/bin/spark-submit"
 PYTHON = "/usr/local/bin/python3.12"
@@ -39,7 +40,7 @@ def code_hash(artifacts, job):
     return digest.hexdigest()
 
 
-def run_spark(run_id, artifacts, job=JOB, job_args=(), job_modules=()):
+def run_spark(run_id, artifacts, job=JOB, job_args=(), job_modules=(), capture_events=False):
     target = os.getenv("SSH_TARGET", "root@192.168.121.160")
     key = Path(os.getenv("SSH_KEY", "~/.ssh/id_rsa_pyspark")).expanduser()
     ssh_options = [
@@ -81,12 +82,22 @@ def run_spark(run_id, artifacts, job=JOB, job_args=(), job_modules=()):
     ]
     if job_modules:
         spark_command.extend(["--py-files", f"{remote_code}/{archive.name}"])
+    commands = []
+    if capture_events:
+        events_path = f"{output}-events"
+        commands.append([HDFS, "dfs", "-mkdir", events_path])
+        spark_command.extend([
+            "--conf", "spark.eventLog.enabled=true",
+            "--conf", f"spark.eventLog.dir={events_path}",
+        ])
     spark_command.extend([f"{remote_code}/{job.name}", INPUT, output, run_id, code_sha256, *job_args])
-    commands = [
+    commands.extend([
         spark_command,
         ["mkdir", remote_export],
-        ["/export/servers/hadoop-3.3.0/bin/hdfs", "dfs", "-get", output, f"{remote_export}/batch"],
-    ]
+        [HDFS, "dfs", "-get", output, f"{remote_export}/batch"],
+    ])
+    if capture_events:
+        commands.append([HDFS, "dfs", "-get", events_path, f"{remote_export}/events"])
     # Spark 提交失败就停止远程脚本，只有成功导出到独立批次目录后才回传本机。
     remote_script = "set -e\n" + "\n".join(shlex.join(command) for command in commands) + "\n"
     log = artifacts / "submit.log"
@@ -94,6 +105,8 @@ def run_spark(run_id, artifacts, job=JOB, job_args=(), job_modules=()):
     with log.open("wb") as stream:
         subprocess.run([*ssh, "bash -s"], input=remote_script.encode(), stdout=stream, stderr=subprocess.STDOUT, check=True)
     subprocess.run([*scp, "-r", f"{target}:{remote_export}/batch", str(artifacts)], check=True)
+    if capture_events:
+        subprocess.run([*scp, "-r", f"{target}:{remote_export}/events", str(artifacts)], check=True)
 
 
 def read_result(directory):

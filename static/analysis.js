@@ -17,6 +17,9 @@ let recommendRequest = 0;
 async function api(path, params = {}) {
   const search = new URLSearchParams({run, ...params});
   const response = await fetch(path + "?" + search);
+  if (!response.headers.get("content-type")?.includes("application/json")) {
+    throw new Error("服务器未返回有效数据，请稍后重试。");
+  }
   const result = await response.json();
   if (!response.ok) throw new Error(result.error || "读取数据失败。");
   return result;
@@ -90,6 +93,19 @@ function lineChart(id, labels, values, name, formatter) {
   });
 }
 
+function monthlySeries(rows) {
+  const indexOf = (month) => Number(month.slice(0, 4)) * 12 + Number(month.slice(5)) - 1;
+  const counts = new Map(rows.map(({month, count}) => [indexOf(month), count]));
+  if (!counts.size) return [];
+  const first = indexOf(rows[0].month);
+  const last = indexOf(rows.at(-1).month);
+  return Array.from({length: last - first + 1}, (_, offset) => {
+    const index = first + offset;
+    const month = Math.floor(index / 12) + "-" + String(index % 12 + 1).padStart(2, "0");
+    return {month, count: counts.get(index) ?? 0};
+  });
+}
+
 function ranking(chartId, tableId, movies, metric) {
   horizontalBars(chartId, movies.map(title), movies.map((row) => (
     metric === "rating_count" ? row.rating_count : Number(number(row.average_rating, 3))
@@ -146,8 +162,8 @@ function renderFilms() {
       inRange: {color: ["#edf5f1", "#67b1a4", "#175b50"]}},
     series: [{type: "heatmap", data: cells}],
   });
-  lineChart("month-chart", metrics.rating_time.monthly.map((row) => row.month),
-    metrics.rating_time.monthly.map((row) => row.count), "每月评分次数");
+  const monthly = monthlySeries(metrics.rating_time.monthly);
+  lineChart("month-chart", monthly.map((row) => row.month), monthly.map((row) => row.count), "每月评分次数");
   // Flask 进程可能还在使用旧模板。图表容器缺失时，已有明细表仍可独立渲染。
   if (byId("tags-chart")) {
     const topTags = metrics.tags.slice(0, 10);
@@ -159,10 +175,24 @@ function renderFilms() {
 
 function renderUsers() {
   const behavior = byId("behavior-user");
+  const assignments = new Map(metrics.clustering?.assignments.map((row) => [row.userId, row.group]));
+  const recommend = byId("behavior-recommend");
+  if (metrics.als && metrics.user_behavior.length) {
+    recommend.hidden = false;
+    recommend.addEventListener("click", () => {
+      byId("recommend-user").value = behavior.value;
+      if (rendered.has("recommend")) loadRecommendations(behavior.value);
+      location.hash = "recommend";
+      window.scrollTo(0, 0);
+    });
+  }
   for (const row of metrics.user_behavior) behavior.add(new Option(row.userId, row.userId));
   function showBehavior() {
     const row = metrics.user_behavior.find((user) => user.userId === Number(behavior.value));
     if (!row) return;
+    const group = assignments.get(row.userId);
+    byId("behavior-group").textContent = group == null ? "此批次暂无该用户的分群信息。"
+      : "所属群体 " + group + " · 可在下方群体对比中查看该组的整体评分特征。";
     showTable("behavior-table", ["评分次数", "平均评分", "最高评分", "最低评分", "评分方差"],
       [[row.rating_count, number(row.average_rating, 2), row.max_rating, row.min_rating, number(row.variance, 3)]]);
   }
@@ -175,6 +205,9 @@ function renderUsers() {
     byId("correlation-summary").textContent = "此批次尚未包含相关性与聚类结果。";
     return;
   }
+  const allMovies = metrics.correlations.movie_tags_all;
+  const screenedMovies = metrics.correlations.movie_tags_at_least_20;
+  const untaggedMovies = allMovies.points.filter((row) => row.tag_count === 0).length;
   function showCorrelation() {
     const group = metrics.correlations[selector.value];
     const xLabel = selector.value === "user_activity" ? "评分次数" : "标签数";
@@ -184,11 +217,11 @@ function renderUsers() {
     const interpretation = byId("correlation-interpretation");
     if (interpretation) {
       interpretation.hidden = selector.value === "user_activity";
-      const allMovies = metrics.correlations.movie_tags_all;
-      const screenedMovies = metrics.correlations.movie_tags_at_least_20;
-      interpretation.textContent = "全样本 Spearman 为 " + number(allMovies.spearman, 3)
-        + "，至少 20 条评分的样本为 " + number(screenedMovies.spearman, 3)
-        + "。筛选改变了样本构成，应结合样本量比较关联。";
+      interpretation.textContent = "全样本中有 " + untaggedMovies.toLocaleString()
+        + " 部电影没有标签，Spearman 为 " + number(allMovies.spearman, 3)
+        + "。至少 20 条评分的电影有 " + screenedMovies.sample_size.toLocaleString()
+        + " 部，Spearman 为 " + number(screenedMovies.spearman, 3)
+        + "。筛选改变了样本构成，两个系数描述的是各自样本中的关联。";
     }
     draw("correlation-chart", {
       grid: {left: 55, right: 28, top: 30, bottom: 55},
@@ -246,14 +279,22 @@ function renderUsers() {
 async function loadRecommendations(userId) {
   // 用户连续提交时，仅允许最后一次请求更新推荐表和提示。
   const request = ++recommendRequest;
-  byId("recommend-status").textContent = "正在读取推荐…";
+  const status = byId("recommend-status");
   byId("recommend-table").replaceChildren();
+  userId = userId.trim().replace(/^0+/, "");
+  if (!/^[1-9][0-9]{0,9}$/.test(userId)) {
+    status.textContent = "请输入有效的正整数用户编号。";
+    return;
+  }
+  status.textContent = "正在读取推荐…";
   try {
     const result = await api("/api/recommendations/" + userId);
     if (request !== recommendRequest) return;
-    byId("recommend-status").textContent = "用户 " + result.user_id + " 的 " + result.movies.length + " 条推荐";
-    showTable("recommend-table", ["名次", "电影", "预测评分（展示上限 5.00）"], result.movies.map((row) => [
-      row.rank, movieName(row), number(row.display_rating, 2),
+    status.textContent = "用户 " + result.user_id + " 的 " + result.movies.length + " 条推荐";
+    const genreLabels = new Map(metrics.genres.map((row) => [row.genre, row.label]));
+    showTable("recommend-table", ["名次", "电影", "类型", "历史评分数", "ALS 排序分"], result.movies.map((row) => [
+      row.rank, movieName(row), row.genres?.split("|").map((genre) => genreLabels.get(genre) || genre).join("、"),
+      row.rating_count, number(row.prediction, 3),
     ]));
   } catch (error) {
     if (request === recommendRequest) byId("recommend-status").textContent = error.message;
@@ -282,6 +323,19 @@ function renderRecommendations() {
   showTable("als-validation", ["rank", "regParam", "RMSE", "MAE", "预测覆盖率", "训练耗时（秒）"],
     experiment.validation.map((row) => [row.rank, row.reg_param, number(row.rmse, 4), number(row.mae, 4),
       percent(row.coverage), number(row.train_seconds, 1)]));
+  const ranking = experiment.ranking;
+  const rankingNote = byId("als-ranking-note");
+  if (!ranking) {
+    rankingNote.textContent = "此批次未计算 Top 5 排序指标。";
+    return;
+  }
+  rankingNote.textContent = "纳入 " + ranking.users + " 名测试集至少有一部 "
+    + ranking.relevance_threshold + " 分及以上电影的用户。各方法只使用训练与验证数据生成候选，"
+    + "使用同一组测试高分电影计算召回率和考虑命中位置的 NDCG。";
+  const labels = {popularity: "热门电影", als: "ALS", als_min_ratings: "ALS（至少 " + ranking.low_support_threshold + " 条评分）"};
+  showTable("als-ranking", ["方法", "Recall@5", "NDCG@5", "候选可覆盖的高分电影", "低样本推荐占比"],
+    ranking.methods.map((row) => [labels[row.method], percent(row.recall), number(row.ndcg, 4),
+      row.eligible_targets + " / " + ranking.targets, percent(row.recommended ? row.low_support / row.recommended : 0)]));
 }
 
 function updateCatalogPagination(result) {

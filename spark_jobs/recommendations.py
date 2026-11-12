@@ -1,3 +1,4 @@
+from math import log2
 from time import monotonic
 
 from pyspark.ml.recommendation import ALS
@@ -7,6 +8,9 @@ from pyspark.sql import Window, functions as F
 SEED = 42
 MAX_ITER = 8
 PARAMETERS = [(rank, reg) for rank in (10, 20) for reg in (0.05, 0.1)]
+TOP_K = 5
+RELEVANT_RATING = 4.0
+MIN_RATING_COUNT = 5
 
 
 def split_ratings(ratings):
@@ -84,44 +88,103 @@ def evaluate_models(ratings):
         best = min(comparisons, key=lambda row: (row["rmse"], row["mae"], row["rank"], row["reg_param"]))
         model = fit_als(train_validation, best["rank"], best["reg_param"])
         final = prediction_errors(model, test, train_validation, counts["test"])
+        ranking = evaluate_ranking(model, test, train_validation)
         print(f"ALS_TEST rmse={final['rmse']} coverage={final['coverage']}", flush=True)
         # 测试评价已经结束。展示模型再用全量数据训练，以便推荐利用完整历史。
         model = fit_als(latest, best["rank"], best["reg_param"])
         return latest, model, {
             "seed": SEED, "max_iter": MAX_ITER, "split_counts": counts,
             "selected_rank": best["rank"], "selected_reg_param": best["reg_param"],
-            "validation": comparisons, "test": final,
+            "validation": comparisons, "test": final, "ranking": ranking,
             "baseline": "training_movie_mean_or_global_mean",
         }
     finally:
         splits.unpersist()
 
 
-def recommend_movies(model, ratings, catalog):
-    seen = ratings.select("userId", "movieId")
-    # 先从每个用户的前 100 个候选中过滤已评分电影。候选不足 5 个时才补算全部可预测电影。
+def als_top_movies(model, history, users, eligible_movies):
+    # 排名使用原始预测分。前 100 项过滤后不足五部的用户，才补算其全部合格候选。
+    seen = history.select("userId", "movieId")
     quick = (
-        model.recommendForAllUsers(100).select("userId", F.explode("recommendations").alias("candidate"))
+        model.recommendForUserSubset(users, 100).select("userId", F.explode("recommendations").alias("candidate"))
         .select("userId", "candidate.movieId", F.col("candidate.rating").alias("prediction"))
+        .join(eligible_movies, "movieId", "left_semi")
         .join(seen, ["userId", "movieId"], "left_anti").cache()
     )
     try:
         counts = quick.groupBy("userId").count()
-        need_full_scan = seen.select("userId").distinct().join(counts, "userId", "left").fillna(0, ["count"])
-        need_full_scan = need_full_scan.where("count < 5").select("userId")
-        known_items = model.itemFactors.select(F.col("id").alias("movieId"))
-        expanded = need_full_scan.crossJoin(known_items).join(seen, ["userId", "movieId"], "left_anti")
+        need_full_scan = users.join(counts, "userId", "left").fillna(0, ["count"])
+        need_full_scan = need_full_scan.where(F.col("count") < TOP_K).select("userId")
+        expanded = need_full_scan.crossJoin(eligible_movies).join(seen, ["userId", "movieId"], "left_anti")
         pool = quick.join(need_full_scan, "userId", "left_anti").unionByName(
             model.transform(expanded).select("userId", "movieId", "prediction"),
         )
-        # 同分时按电影编号稳定排序。原始预测用于排名，分值限制只作用于展示字段。
         order = Window.partitionBy("userId").orderBy(F.desc("prediction"), "movieId")
-        recommendations = (
-            pool.withColumn("rank", F.row_number().over(order)).where("rank <= 5")
-            .join(catalog.select("movieId", "title", "title_zh"), "movieId")
-            .withColumn("display_rating", F.least(F.lit(5.0), F.greatest(F.lit(0.5), F.col("prediction"))))
-            .orderBy("userId", "rank")
-        )
-        return [row.asDict() for row in recommendations.collect()]
+        ranked = pool.withColumn("rank", F.row_number().over(order)).where(F.col("rank") <= TOP_K)
+        return ranked.orderBy("userId", "rank").collect()
     finally:
         quick.unpersist()
+
+
+def evaluate_ranking(model, test, training):
+    # 所有方法共用至少有一部测试高分电影的用户，冷启动电影也保留在召回分母。
+    targets = test.where(F.col("rating") >= RELEVANT_RATING).groupBy("userId").agg(
+        F.collect_set("movieId").alias("movies"),
+    ).cache()
+    support = training.groupBy("movieId").count().cache()
+    try:
+        relevant = {row.userId: set(row.movies) for row in targets.collect()}
+        users = targets.select("userId")
+        movie_counts = {row.movieId: row["count"] for row in support.collect()}
+        popular = sorted(movie_counts, key=lambda movie: (-movie_counts[movie], movie))
+        seen = training.join(users, "userId", "left_semi").groupBy("userId").agg(
+            F.collect_set("movieId").alias("movies"),
+        )
+        popularity_lists = {}
+        for row in seen.collect():
+            rated = set(row.movies)
+            popularity_lists[row.userId] = [movie for movie in popular[:len(rated) + TOP_K] if movie not in rated][:TOP_K]
+        variants = [("popularity", 1, popularity_lists)]
+        for method, minimum in (("als", 1), ("als_min_ratings", MIN_RATING_COUNT)):
+            eligible = support.where(F.col("count") >= minimum).select("movieId")
+            predictions = {}
+            for row in als_top_movies(model, training, users, eligible):
+                predictions.setdefault(row.userId, []).append(row.movieId)
+            variants.append((method, minimum, predictions))
+
+        discounts = [1 / log2(rank + 2) for rank in range(TOP_K)]
+        results = []
+        for method, minimum, predictions in variants:
+            recall = ndcg = small_sample = recommended = 0
+            for user, movies in relevant.items():
+                ranked = predictions.get(user, [])
+                hits = [movie in movies for movie in ranked]
+                recall += sum(hits) / len(movies)
+                ndcg += sum(hit * weight for hit, weight in zip(hits, discounts)) / sum(discounts[:len(movies)])
+                small_sample += sum(movie_counts[movie] < MIN_RATING_COUNT for movie in ranked)
+                recommended += len(ranked)
+            results.append({
+                "method": method, "min_rating_count": minimum,
+                "recall": recall / len(relevant), "ndcg": ndcg / len(relevant),
+                "recommended": recommended, "low_support": small_sample,
+                "eligible_targets": sum(movie_counts.get(movie, 0) >= minimum for movies in relevant.values() for movie in movies),
+            })
+        return {
+            "k": TOP_K, "relevance_threshold": RELEVANT_RATING, "users": len(relevant),
+            "targets": sum(map(len, relevant.values())), "low_support_threshold": MIN_RATING_COUNT,
+            "methods": results,
+        }
+    finally:
+        targets.unpersist()
+        support.unpersist()
+
+
+def recommend_movies(model, ratings, catalog):
+    users = ratings.select("userId").distinct()
+    known_items = model.itemFactors.select(F.col("id").alias("movieId"))
+    movie_fields = ("movieId", "title", "title_zh", "genres", "rating_count")
+    movies = {row.movieId: row.asDict() for row in catalog.select(*movie_fields).collect()}
+    return [
+        {**movies[row.movieId], **row.asDict(), "display_rating": min(5.0, max(0.5, row.prediction))}
+        for row in als_top_movies(model, ratings, users, known_items)
+    ]

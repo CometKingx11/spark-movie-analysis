@@ -42,18 +42,36 @@ def analysis():
     return jsonify(snapshot)
 
 
-@app.get("/api/recommendations/<int:user_id>")
+@app.get("/api/recommendations/<user_id>")
 def recommendations(user_id):
-    snapshot = latest_analysis(request.args.get("run"), ("recommendations",))
+    user_id = user_id.lstrip("0")
+    if not (user_id.isascii() and user_id.isdecimal() and len(user_id) <= 10):
+        return jsonify(error="请输入有效的正整数用户编号。"), 400
+    user_id = int(user_id)
+    snapshot = latest_analysis(request.args.get("run"), ("overview", "recommendations"))
+    if not snapshot["run_id"]:
+        return jsonify(error="未找到该分析批次。"), 404
+    if "recommendations" not in snapshot["metrics"]:
+        return jsonify(error="此批次尚未包含推荐结果。"), 404
     movies = snapshot["metrics"].get("recommendations", {}).get(str(user_id))
     if movies is None:
         return jsonify(error="未找到该用户的推荐，请输入已有的 MovieLens 用户编号。"), 404
+    if any("rating_count" not in row for row in movies):
+        # 早期批次的推荐条目只包含片名和预测分，从同批目录补齐展示字段。
+        catalog = latest_analysis(snapshot["run_id"], ("catalog",))["metrics"].get("catalog", [])
+        catalog_by_id = {row["movieId"]: row for row in catalog}
+        movies = [
+            {**row, **{key: catalog_by_id.get(row["movieId"], {}).get(key) for key in ("genres", "rating_count")}}
+            for row in movies
+        ]
     return jsonify(run_id=snapshot["run_id"], user_id=user_id, movies=movies)
 
 
 @app.get("/api/catalog")
 def catalog():
-    snapshot = latest_analysis(request.args.get("run"), ("catalog",))
+    snapshot = latest_analysis(request.args.get("run"), ("overview", "catalog"))
+    if not snapshot["run_id"]:
+        return jsonify(error="未找到该分析批次。"), 404
     movies = snapshot["metrics"].get("catalog")
     if movies is None:
         return jsonify(error="此批次尚未包含电影目录。"), 404

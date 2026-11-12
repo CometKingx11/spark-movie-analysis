@@ -26,6 +26,9 @@ details.card code { overflow-wrap: anywhere; }
 .controls button:disabled { background: #e6eeeb; color: #4b6461; border-color: #d7e5e0; cursor: default; }
 input, select { max-width: 100%; padding: .45rem .55rem; border: 1px solid #9fb8b0; border-radius: .35rem; color: #172b2d; background: #fff; }
 #recommend-user { width: 7.5rem; }
+#behavior-recommend { margin-top: .8rem; }
+#recommend-table table, #als-ranking table { min-width: 30rem; }
+#recommend-table th, #als-ranking th { white-space: nowrap; }
 .pagination { margin-top: 1rem; justify-content: flex-end; }
 #catalog-pagination { gap: .65rem; color: #222; }
 #catalog-total { white-space: nowrap; }

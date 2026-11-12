@@ -31,10 +31,12 @@ def validate_metrics(metrics, reference):
     rating_count = Counter(int(row["movieId"]) for row in ratings)
     rating_sum = Counter()
     heatmap = Counter()
+    monthly = Counter()
     for row in ratings:
         rating_sum[int(row["movieId"])] += float(row["rating"])
         time = datetime.fromtimestamp(int(row["timestamp"]), tz=timezone.utc)
         heatmap[(time.weekday(), time.hour)] += 1
+        monthly[time.strftime("%Y-%m")] += 1
     high_rated = sorted(
         (movie for movie, count in rating_count.items() if count >= 50),
         key=lambda movie: (-rating_sum[movie] / rating_count[movie], -rating_count[movie], movie),
@@ -47,7 +49,7 @@ def validate_metrics(metrics, reference):
         expected_distribution != actual_distribution
         or {row["userId"]: row["rating_count"] for row in metrics["user_behavior"]} != users
         or {(row["weekday"], row["hour"]): row["count"] for row in metrics["rating_time"]["heatmap"]} != heatmap
-        or sum(row["count"] for row in metrics["rating_time"]["monthly"]) != len(ratings)
+        or [(row["month"], row["count"]) for row in metrics["rating_time"]["monthly"]] != sorted(monthly.items())
         or sum(row["movie_count"] for row in metrics["years"]) + metrics["overview"]["unknown_year"] != len(movies)
         or {row["genre"]: row["movie_count"] for row in metrics["genres"]} != genres
         or [row["movieId"] for row in metrics["high_rated"]] != high_rated
@@ -115,6 +117,7 @@ def validate_recommendations(metrics, reference):
                 (int(user), row["movieId"]) in seen
                 or row["title"] != movie["title"]
                 or row.get("title_zh") != movie.get("title_zh")
+                or ("rating_count" in row and (row["rating_count"], row["genres"]) != (movie["rating_count"], movie["genres"]))
                 or not math.isfinite(row["prediction"])
                 or not 0.5 <= row["display_rating"] <= 5.0
             ):
@@ -133,6 +136,26 @@ def validate_recommendations(metrics, reference):
         ):
             raise ValueError(f"Invalid ALS experiment metrics for {split}.")
 
+    ranking = experiment.get("ranking")
+    if ranking is not None:
+        methods = ranking["methods"]
+        if (
+            ranking["k"] != 5
+            or not 0 < ranking["users"] <= len(users)
+            or not ranking["users"] <= ranking["targets"] <= counts["test"]
+            or [row["method"] for row in methods] != ["popularity", "als", "als_min_ratings"]
+            or methods[0]["eligible_targets"] != methods[1]["eligible_targets"]
+            or methods[2]["eligible_targets"] > methods[1]["eligible_targets"]
+            or any(
+                not 0 <= row["recall"] <= 1
+                or not 0 <= row["ndcg"] <= 1
+                or not 0 <= row["eligible_targets"] <= ranking["targets"]
+                or not 0 <= row["low_support"] <= row["recommended"] <= ranking["users"] * ranking["k"]
+                for row in methods
+            )
+        ):
+            raise ValueError("Invalid ALS Top 5 ranking metrics.")
+
 
 def main():
     load_dotenv(ROOT / ".env")
@@ -150,7 +173,7 @@ def main():
         modules = [JOB.with_name("user_analysis.py")] if args.stage in ("users", "all") else []
         if args.stage == "all":
             modules.append(JOB.with_name("recommendations.py"))
-        run_spark(run_id, artifacts, job=JOB, job_args=[args.stage], job_modules=modules)
+        run_spark(run_id, artifacts, job=JOB, job_args=[args.stage], job_modules=modules, capture_events=True)
     # 新提交与历史回放走同一条校验链路，后续校验范围由 Spark 清单中实际完成的阶段决定。
     manifest, ranking = verify_ranking(run_id, artifacts, reference, job=JOB)
     result_rows = read_result(artifacts / "batch" / "metrics")

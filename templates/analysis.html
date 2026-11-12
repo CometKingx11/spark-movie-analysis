@@ -79,7 +79,9 @@
         <h2>用户评分行为</h2>
         <label for="behavior-user">MovieLens 用户编号</label>
         <select id="behavior-user"></select>
+        <p id="behavior-group" class="hint"></p>
         <div id="behavior-table" class="table-wrap"></div>
+        <div class="controls"><button id="behavior-recommend" type="button" hidden>查看该用户的推荐</button></div>
       </section>
       <section class="card">
         <h2>相关性分析</h2>
@@ -117,17 +119,20 @@
         <h2>查询推荐</h2>
         <form id="recommend-form" class="controls">
           <label for="recommend-user">用户编号</label>
-          <input id="recommend-user" type="number" min="1" value="1" required>
+          <input id="recommend-user" type="text" inputmode="numeric" value="1">
           <button type="submit">查看推荐</button>
         </form>
-        <p class="hint">名次按 ALS 原始预测分排列。表中显示分限制在 0.50～5.00，达到展示上限的电影仍按原始预测分排序。</p>
+        <p class="hint">ALS 排序分用于比较候选电影，可超过 5。历史评分数表示该电影在数据集中收到的评分条数。</p>
         <p id="recommend-status" role="status"></p>
-        <div id="recommend-table" class="table-wrap"></div>
+        <div id="recommend-table" class="table-wrap" role="region" aria-label="推荐电影明细" tabindex="0"></div>
       </section>
       <section class="card">
         <h2>模型实验</h2><p class="hint" id="als-note"></p>
         <div id="als-test" class="table-wrap"></div>
         <h3>验证集参数比较</h3><div id="als-validation" class="table-wrap"></div>
+        <h3>测试集 Top 5 排序对照</h3>
+        <p id="als-ranking-note" class="hint"></p>
+        <div id="als-ranking" class="table-wrap" role="region" aria-label="Top 5 排序指标" tabindex="0"></div>
       </section>
     </section>
 
