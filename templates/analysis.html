@@ -116,6 +116,7 @@
     <section class="card">
       <div class="card-head"><div><h2>评分时间</h2><p class="hint">时间统一使用 UTC。热力图按星期和小时汇总，折线按月份汇总。</p></div></div>
       <div id="heat-chart" class="chart chart-mid" role="img" aria-label="UTC 星期与小时热力图"></div>
+      <p id="heat-conclusion" class="conclusion"></p>
       <div id="month-chart" class="chart chart-mid" role="img" aria-label="每月评分次数"></div>
     </section>
 
@@ -177,6 +178,7 @@
       <div id="correlation-summary" class="metric-row"></div>
       <p id="correlation-interpretation" class="hint" hidden></p>
       <div id="correlation-chart" class="chart chart-tall" role="img" aria-label="相关性散点图"></div>
+      <p id="correlation-conclusion" class="conclusion"></p>
     </section>
 
     <section class="card">
@@ -194,6 +196,7 @@
       </div>
       <div id="cluster-table" class="table-wrap"></div>
       <p class="hint">群体编号按组内平均评分次数从低到高排列。图表使用各特征的原始量纲。</p>
+      <p id="cluster-conclusion" class="conclusion"></p>
     </section>
   </section>
 

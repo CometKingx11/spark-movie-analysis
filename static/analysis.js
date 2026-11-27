@@ -8,16 +8,91 @@ const title = (movie) => movie.title_zh || movie.title;
 const esc = (value) => String(value).replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
 const rendered = new Set();
 const charts = new Map();
+// 每张图最近一次传入的配置（含 $token 占位），供主题切换时重绘。
+const specs = new Map();
 let metrics;
 let catalogPage = 1;
 let catalogQuery = "";
 let catalogRequest = 0;
 let recommendRequest = 0;
 
-const PALETTE = ["#0f766e", "#0ea5e9", "#d97706", "#6366f1", "#10b981"];
-const AXIS_LABEL = { color: "#64748b", fontSize: 11 };
-const AXIS_LINE = { lineStyle: { color: "#e2e8f0" } };
-const SPLIT_LINE = { lineStyle: { color: "#eef2f1", type: "dashed" } };
+// 图表配色不写死：配置里用 $token 占位，绘制时按当前主题求值。
+// 这样切换深浅色只需用同一份配置重绘，不用重跑渲染函数、也不会重复绑定事件。
+const THEMES = {
+  light: {
+    palette: ["#0f766e", "#0ea5e9", "#d97706", "#6366f1", "#10b981"],
+    text: "#334155",
+    muted: "#64748b",
+    axisLine: "#e2e8f0",
+    split: "#eef2f1",
+    surface: "#ffffff",
+    tooltipBg: "rgba(255,255,255,0.97)",
+    tooltipBorder: "#e2e8f0",
+    tooltipText: "#334155",
+    tooltipShadow: "0 8px 24px rgba(15,23,42,.10)",
+    areaTop: "rgba(15,118,110,0.22)",
+    areaBottom: "rgba(15,118,110,0.02)",
+    heat: ["#f0f7f5", "#a7d3cb", "#4f9c92", "#0f766e"],
+    heatBorder: "rgba(255,255,255,.6)",
+  },
+  dark: {
+    palette: ["#14b8a6", "#38bdf8", "#f59e0b", "#818cf8", "#34d399"],
+    text: "#cbd5e1",
+    muted: "#94a3b8",
+    axisLine: "#334155",
+    split: "#1f2937",
+    surface: "#111827",
+    tooltipBg: "rgba(17,24,39,0.97)",
+    tooltipBorder: "#1f2937",
+    tooltipText: "#e2e8f0",
+    tooltipShadow: "0 8px 24px rgba(0,0,0,.55)",
+    areaTop: "rgba(20,184,166,0.3)",
+    areaBottom: "rgba(20,184,166,0.02)",
+    heat: ["#111827", "#0f3b38", "#0e6f66", "#2dd4bf"],
+    heatBorder: "rgba(15,23,42,.75)",
+  },
+};
+
+const TOKENS = {
+  "$text": (theme) => theme.text,
+  "$muted": (theme) => theme.muted,
+  "$axisLine": (theme) => theme.axisLine,
+  "$split": (theme) => theme.split,
+  "$surface": (theme) => theme.surface,
+  "$c1": (theme) => theme.palette[0],
+  "$c2": (theme) => theme.palette[1],
+  "$c3": (theme) => theme.palette[2],
+  "$c4": (theme) => theme.palette[3],
+  "$heat": (theme) => theme.heat.slice(),
+  "$heatBorder": (theme) => theme.heatBorder,
+  "$area": (theme) => new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+    { offset: 0, color: theme.areaTop },
+    { offset: 1, color: theme.areaBottom },
+  ]),
+};
+
+function currentTheme() {
+  return document.documentElement.dataset.theme === "dark" ? THEMES.dark : THEMES.light;
+}
+
+// 只遍历普通对象与数组；函数、日期、ECharts 渐变实例原样返回。
+function resolveTokens(value, theme) {
+  if (typeof value === "string") {
+    const token = TOKENS[value];
+    return token ? token(theme) : value;
+  }
+  if (Array.isArray(value)) return value.map((item) => resolveTokens(item, theme));
+  if (value && Object.getPrototypeOf(value) === Object.prototype) {
+    const output = {};
+    for (const key of Object.keys(value)) output[key] = resolveTokens(value[key], theme);
+    return output;
+  }
+  return value;
+}
+
+const AXIS_LABEL = { color: "$muted", fontSize: 11 };
+const AXIS_LINE = { lineStyle: { color: "$axisLine" } };
+const SPLIT_LINE = { lineStyle: { color: "$split", type: "dashed" } };
 
 function node(tag, className = "", text = "") {
   const element = document.createElement(tag);
@@ -66,26 +141,30 @@ async function api(path, params = {}) {
 function draw(id, options) {
   const element = byId(id);
   if (!charts.has(id)) charts.set(id, echarts.init(element));
+  // 原样保留带令牌的配置，切主题时用它重绘。
+  specs.set(id, options);
+  const theme = currentTheme();
   const base = {
-    color: PALETTE,
+    color: theme.palette,
     animation: false,
-    textStyle: { color: "#334155", fontFamily: '"Microsoft YaHei", system-ui, sans-serif' },
+    textStyle: { color: theme.text, fontFamily: '"Microsoft YaHei", system-ui, sans-serif' },
     grid: { left: 12, right: 20, top: 24, bottom: 12, containLabel: true },
     tooltip: {
       trigger: "axis",
-      backgroundColor: "rgba(255,255,255,0.97)",
-      borderColor: "#e2e8f0",
+      backgroundColor: theme.tooltipBg,
+      borderColor: theme.tooltipBorder,
       borderWidth: 1,
       padding: [10, 12],
-      textStyle: { color: "#334155", fontSize: 12, lineHeight: 18 },
-      extraCssText: "box-shadow: 0 8px 24px rgba(15,23,42,.10); border-radius: 10px;",
+      textStyle: { color: theme.tooltipText, fontSize: 12, lineHeight: 18 },
+      extraCssText: "box-shadow: " + theme.tooltipShadow + "; border-radius: 10px;",
     },
   };
+  const spec = resolveTokens(options, theme);
   // tooltip 单独合并，避免各图表只传 formatter 时丢掉统一的浮层样式。
   charts.get(id).setOption({
     ...base,
-    ...options,
-    tooltip: {...base.tooltip, ...(options.tooltip || {})},
+    ...spec,
+    tooltip: {...base.tooltip, ...(spec.tooltip || {})},
   }, {notMerge: true});
 }
 
@@ -146,8 +225,8 @@ function horizontalBars(id, labels, values, formatter, extra = {}) {
       type: "bar",
       data: values,
       barMaxWidth: 16,
-      itemStyle: { borderRadius: [0, 4, 4, 0], color: PALETTE[0] },
-      label: { show: true, position: "right", color: "#334155", fontSize: 11 },
+      itemStyle: { borderRadius: [0, 4, 4, 0], color: "$c1" },
+      label: { show: true, position: "right", color: "$text", fontSize: 11 },
       ...extra,
     }],
   });
@@ -161,14 +240,8 @@ function lineChart(id, labels, values, name, formatter) {
     tooltip: { formatter },
     series: [{
       type: "line", name, data: values, showSymbol: false, smooth: true,
-      lineStyle: { width: 2, color: PALETTE[0] },
-      areaStyle: {
-        opacity: 1,
-        color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
-          { offset: 0, color: "rgba(15,118,110,0.22)" },
-          { offset: 1, color: "rgba(15,118,110,0.02)" },
-        ]),
-      },
+      lineStyle: { width: 2, color: "$c1" },
+      areaStyle: { opacity: 1, color: "$area" },
     }],
   });
 }
@@ -202,6 +275,40 @@ function ranking(chartId, tableId, movies, metric) {
     ]));
 }
 
+// 热力图的一句话结论：最集中的单格、全天高峰小时、周末占比。
+function heatSummary() {
+  const rows = metrics.rating_time.heatmap;
+  if (!rows.length) return "";
+  const dayNames = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
+  let peakCell = rows[0];
+  const byHour = new Array(24).fill(0);
+  const byDay = new Array(7).fill(0);
+  for (const row of rows) {
+    if (row.count > peakCell.count) peakCell = row;
+    byHour[row.hour] += row.count;
+    byDay[row.weekday] += row.count;
+  }
+  const total = byDay.reduce((sum, value) => sum + value, 0) || 1;
+  const peakHour = byHour.indexOf(Math.max(...byHour));
+  const two = (value) => String(value).padStart(2, "0");
+  return "评分最集中的单格是 " + dayNames[peakCell.weekday] + " " + two(peakCell.hour) + ":00（"
+    + peakCell.count.toLocaleString() + " 条）；按小时看 " + two(peakHour) + " 时累计最多，占 "
+    + (byHour[peakHour] / total * 100).toFixed(1) + "%；周末两天合计占 "
+    + ((byDay[5] + byDay[6]) / total * 100).toFixed(1) + "%。";
+}
+
+// 相关系数的大白话解释：只说趋势方向和强弱，并明确不构成因果。
+function correlationSummary(sample, xLabel, rho) {
+  const absolute = Math.abs(rho);
+  let trend;
+  if (absolute < 0.15) trend = "几乎不变";
+  else if (absolute < 0.3) trend = rho > 0 ? "略微升高" : "略微降低";
+  else if (absolute < 0.5) trend = rho > 0 ? "明显升高" : "明显降低";
+  else trend = rho > 0 ? "大幅升高" : "大幅降低";
+  return "在 " + sample + "中，" + xLabel + "越多，平均评分" + trend
+    + "（Spearman " + number(rho, 3) + "）；相关系数只说明同向或反向的变化趋势，不代表因果。";
+}
+
 function renderFilms() {
   ranking("high-chart", "high-table", metrics.high_rated, "average_rating");
   horizontalBars("genre-chart", metrics.genres.map((row) => row.label), metrics.genres.map((row) => row.movie_count),
@@ -224,7 +331,7 @@ function renderFilms() {
       type: "bar",
       data: distribution.map((row) => row.count),
       barMaxWidth: 34,
-      itemStyle: { borderRadius: [4, 4, 0, 0], color: PALETTE[0] },
+      itemStyle: { borderRadius: [4, 4, 0, 0], color: "$c1" },
     }],
   });
   byId("year-note").textContent = "无法识别上映年份的 " + metrics.overview.unknown_year + " 部电影单独计数。";
@@ -249,11 +356,12 @@ function renderFilms() {
     visualMap: {
       min: 0, max: Math.max(...cells.map((cell) => cell[2])),
       orient: "horizontal", left: "center", bottom: 0, itemWidth: 10, itemHeight: 90,
-      textStyle: { color: "#64748b", fontSize: 10 },
-      inRange: { color: ["#f0f7f5", "#a7d3cb", "#4f9c92", "#0f766e"] },
+      textStyle: { color: "$muted", fontSize: 10 },
+      inRange: { color: "$heat" },
     },
-    series: [{type: "heatmap", data: cells, itemStyle: { borderColor: "rgba(255,255,255,.6)", borderWidth: 1 }}],
+    series: [{type: "heatmap", data: cells, itemStyle: { borderColor: "$heatBorder", borderWidth: 1 }}],
   });
+  byId("heat-conclusion").textContent = heatSummary();
   const monthly = monthlySeries(metrics.rating_time.monthly);
   lineChart("month-chart", monthly.map((row) => row.month), monthly.map((row) => row.count), "每月评分次数",
     ([point]) => `<strong>${point.name}</strong><br>${point.value.toLocaleString()} 条评分`);
@@ -329,10 +437,13 @@ function renderUsers() {
         + " 部，Spearman 为 " + number(screenedMovies.spearman, 3)
         + "。筛选改变了样本构成，两个系数描述的是各自样本中的关联。";
     }
+    const sample = group.sample_size.toLocaleString()
+      + (selector.value === "user_activity" ? " 名用户" : " 部电影");
+    byId("correlation-conclusion").textContent = correlationSummary(sample, xLabel, group.spearman);
     draw("correlation-chart", {
       grid: { left: 12, right: 24, top: 30, bottom: 26, containLabel: true },
-      xAxis: valueAxis({ name: xLabel, nameLocation: "middle", nameGap: 20, nameTextStyle: { color: "#64748b", fontSize: 11 } }),
-      yAxis: valueAxis({ min: 0.5, max: 5, name: "平均评分", nameTextStyle: { color: "#64748b", fontSize: 11 } }),
+      xAxis: valueAxis({ name: xLabel, nameLocation: "middle", nameGap: 20, nameTextStyle: { color: "$muted", fontSize: 11 } }),
+      yAxis: valueAxis({ min: 0.5, max: 5, name: "平均评分", nameTextStyle: { color: "$muted", fontSize: 11 } }),
       tooltip: {
         trigger: "item",
         formatter: ({data}) => `编号 ${data[2]}<br>${xLabel} ${data[0]} · 平均评分 ${number(data[1], 2)}`,
@@ -340,7 +451,7 @@ function renderUsers() {
       series: [{
         type: "scatter",
         symbolSize: group.sample_size > 1000 ? 5 : 7,
-        itemStyle: { color: PALETTE[0], opacity: 0.35 },
+        itemStyle: { color: "$c1", opacity: 0.35 },
         emphasis: { itemStyle: { opacity: 0.9 } },
         data: group.points.map((row) => [row[group.x], row[group.y], row.userId ?? row.movieId]),
       }],
@@ -363,42 +474,52 @@ function renderUsers() {
   draw("silhouette-chart", {
     grid: { left: 12, right: 24, top: 38, bottom: 12, containLabel: true },
     legend: { data: ["平均轮廓系数", "种子 42", "种子 43"], top: 0, itemWidth: 10, itemHeight: 8,
-      textStyle: { color: "#64748b", fontSize: 11 } },
+      textStyle: { color: "$muted", fontSize: 11 } },
     xAxis: categoryAxis(cluster.comparison.map((row) => "K=" + row.k)),
     yAxis: valueAxis({ min: 0, max: 1 }),
     tooltip: { trigger: "axis" },
     series: [
       {
         type: "line", name: "平均轮廓系数", smooth: true, symbolSize: 7,
-        lineStyle: { width: 2.5, color: PALETTE[0] },
-        itemStyle: { color: PALETTE[0] },
+        lineStyle: { width: 2.5, color: "$c1" },
+        itemStyle: { color: "$c1" },
         data: cluster.comparison.map((row) => ({
           value: row.mean_silhouette,
           symbolSize: highlight(row.k) ? 11 : 7,
-          itemStyle: highlight(row.k) ? { color: "#d97706", borderColor: "#fff", borderWidth: 2 } : undefined,
-          label: highlight(row.k) ? { show: true, position: "top", color: "#d97706", fontSize: 11,
+          itemStyle: highlight(row.k) ? { color: "$c3", borderColor: "$surface", borderWidth: 2 } : undefined,
+          label: highlight(row.k) ? { show: true, position: "top", color: "$c3", fontSize: 11,
             formatter: "K=" + row.k + " 选中" } : undefined,
         })),
       },
       ...[42, 43].map((seed, index) => ({
         type: "line", name: "种子 " + seed, smooth: true, symbolSize: 4,
-        lineStyle: { width: 1.5, type: "dashed", color: [PALETTE[1], PALETTE[3]][index] },
-        itemStyle: { color: [PALETTE[1], PALETTE[3]][index] },
+        lineStyle: { width: 1.5, type: "dashed", color: ["$c2", "$c4"][index] },
+        itemStyle: { color: ["$c2", "$c4"][index] },
         data: cluster.experiments.filter((row) => row.seed === seed).map((row) => row.silhouette),
       })),
     ],
   });
-  const mostActive = cluster.groups.at(-1);
   const clusterInterpretation = byId("cluster-interpretation");
-  if (mostActive && clusterInterpretation) {
-    clusterInterpretation.textContent = "群体 " + mostActive.group + " 平均评分次数最多，为 "
-      + number(mostActive.average_count, 1) + " 次。"
-      + "平均分反映打分高低，评分方差反映同一用户给分的波动。";
+  if (clusterInterpretation) {
+    clusterInterpretation.textContent = "平均分反映打分高低，评分方差反映同一用户给分的波动，两者都按群体取平均。";
+  }
+  const clusterConclusion = byId("cluster-conclusion");
+  if (clusterConclusion && cluster.groups.length) {
+    const busiest = cluster.groups.reduce((a, b) => (b.average_count > a.average_count ? b : a));
+    const quietest = cluster.groups.reduce((a, b) => (b.average_count < a.average_count ? b : a));
+    const smallest = cluster.groups.reduce((a, b) => (b.users < a.users ? b : a));
+    const busiestText = busiest.group === smallest.group
+      ? "群体 " + busiest.group + " 只有 " + busiest.users + " 人，却是评分最活跃的群体，人均 "
+        + number(busiest.average_count, 1) + " 次"
+      : "群体 " + busiest.group + " 是评分最活跃的群体，人均 " + number(busiest.average_count, 1)
+        + " 次（" + busiest.users + " 人，占 " + (busiest.users / cluster.sample_size * 100).toFixed(1) + "%）";
+    clusterConclusion.textContent = busiestText + "；最不活跃的群体 " + quietest.group + " 人均只有 "
+      + number(quietest.average_count, 1) + " 次。";
   }
   for (const [id, field, digits, color] of [
-    ["cluster-count-chart", "average_count", 1, PALETTE[0]],
-    ["cluster-rating-chart", "average_rating", 2, PALETTE[1]],
-    ["cluster-variance-chart", "average_variance", 3, PALETTE[2]],
+    ["cluster-count-chart", "average_count", 1, "$c1"],
+    ["cluster-rating-chart", "average_rating", 2, "$c2"],
+    ["cluster-variance-chart", "average_variance", 3, "$c3"],
   ]) {
     if (!byId(id)) continue;
     horizontalBars(id, groupLabels, cluster.groups.map((row) => Number(number(row[field], digits))),
@@ -478,7 +599,7 @@ function renderRecommendations() {
   const experiment = metrics.als;
   // 候选门槛随批次走：早期批次的展示候选没有门槛，提示文字保持原样。
   if (experiment.display_min_rating_count) {
-    byId("recommend-hint").textContent = "表中排序分为 ALS 预测分按评分次数收缩后的结果，因此可以超过 5。"
+    byId("recommend-hint").textContent = "卡片中排序分为 ALS 预测分按评分次数收缩后的结果，因此可以超过 5。"
       + "历史评分数表示该电影在数据集中收到的评分条数；候选只包含评分次数不少于 "
       + experiment.display_min_rating_count + " 的电影，收缩强度 m=" + experiment.confidence_m + "。";
   }
@@ -620,6 +741,12 @@ function resizeCharts() {
   });
 }
 
+// 深浅色切换：用保存的配置按新主题重绘，坐标轴、网格、图例与浮层一起更新。
+function repaintCharts() {
+  for (const [id, spec] of specs) draw(id, spec);
+  resizeCharts();
+}
+
 async function start() {
   try {
     metrics = (await api("/api/analysis")).metrics;
@@ -632,6 +759,7 @@ async function start() {
     }));
     window.addEventListener("hashchange", () => showPage(location.hash.slice(1)));
     window.addEventListener("resize", resizeCharts);
+    document.addEventListener("themechange", repaintCharts);
     showPage(location.hash.slice(1));
   } catch (error) {
     byId("load-status").hidden = false;
