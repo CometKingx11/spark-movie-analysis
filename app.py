@@ -1,6 +1,10 @@
-from flask import Flask, jsonify, render_template, request
+import gzip
+import hashlib
+import json
 
-from db import latest_analysis, latest_ranking
+from flask import Flask, Response, jsonify, render_template, request
+
+from db import catalog_page, latest_analysis, latest_ranking
 
 
 app = Flask(__name__)
@@ -8,6 +12,50 @@ OVERVIEW_METRICS = (
     "overview", "popular", "high_rated", "genres", "years", "rating_time",
     "user_behavior", "tags", "rating_distribution", "correlations", "clustering", "als",
 )
+# 批次结果入库后不再变化，把编码好的 JSON 留在进程内，省掉重复的查询、反序列化与编码。
+# 上限很小：正常只用到当前批次，导入新批次后旧键会随清理淘汰。
+_JSON_CACHE = {}
+_JSON_CACHE_LIMIT = 6
+
+
+def json_body(payload):
+    # ensure_ascii=False 让中文按 UTF-8 原样输出，比 \uXXXX 转义更短。
+    return json.dumps(payload, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
+
+
+def json_payload(payload):
+    return Response(json_body(payload), mimetype="application/json")
+
+
+def cached_payload(key, payload):
+    body = _JSON_CACHE.get(key)
+    if body is None:
+        body = json_body(payload)
+        if len(_JSON_CACHE) >= _JSON_CACHE_LIMIT:
+            _JSON_CACHE.clear()
+        _JSON_CACHE[key] = body
+    return Response(body, mimetype="application/json")
+
+
+@app.after_request
+def compress_and_revalidate(response):
+    """给 JSON 响应加 ETag 协商与 gzip 压缩；模板页和错误页原样返回。"""
+    if response.mimetype != "application/json" or response.status_code != 200:
+        return response
+    body = response.get_data()
+    response.set_etag(hashlib.sha256(body).hexdigest()[:32])
+    response.headers.setdefault("Cache-Control", "private, max-age=60")
+    response.vary.add("Accept-Encoding")
+    response = response.make_conditional(request)
+    if response.status_code == 304:
+        return response
+    # 小响应压缩收益不明显，反而多一次编码开销。
+    if len(body) >= 1024 and "gzip" in request.accept_encodings:
+        compressed = gzip.compress(body, 6, mtime=0)
+        response.set_data(compressed)
+        response.headers["Content-Encoding"] = "gzip"
+        response.headers["Content-Length"] = str(len(compressed))
+    return response
 
 
 @app.get("/")
@@ -29,8 +77,10 @@ def popular_movies():
              "average_rating": row["average_rating"]}
             for rank, row in enumerate(snapshot["metrics"]["popular"], start=1)
         ]
-        return jsonify(run_id=snapshot["run_id"], application_id=snapshot["application_id"], movies=movies)
-    return jsonify(latest_ranking())
+        return json_payload(dict(
+            run_id=snapshot["run_id"], application_id=snapshot["application_id"], movies=movies,
+        ))
+    return json_payload(latest_ranking())
 
 
 @app.get("/api/analysis")
@@ -39,7 +89,7 @@ def analysis():
     snapshot = latest_analysis(request.args.get("run"), OVERVIEW_METRICS)
     if not snapshot["run_id"]:
         return jsonify(error="未找到该分析批次。"), 404
-    return jsonify(snapshot)
+    return cached_payload((snapshot["run_id"], OVERVIEW_METRICS), snapshot)
 
 
 @app.get("/api/recommendations/<user_id>")
@@ -64,28 +114,32 @@ def recommendations(user_id):
             {**row, **{key: catalog_by_id.get(row["movieId"], {}).get(key) for key in ("genres", "rating_count")}}
             for row in movies
         ]
-    return jsonify(run_id=snapshot["run_id"], user_id=user_id, movies=movies)
+    return json_payload(dict(run_id=snapshot["run_id"], user_id=user_id, movies=movies))
 
 
 @app.get("/api/catalog")
 def catalog():
-    snapshot = latest_analysis(request.args.get("run"), ("overview", "catalog"))
+    snapshot = latest_analysis(request.args.get("run"), ("overview",))
     if not snapshot["run_id"]:
         return jsonify(error="未找到该分析批次。"), 404
-    movies = snapshot["metrics"].get("catalog")
-    if movies is None:
-        return jsonify(error="此批次尚未包含电影目录。"), 404
-    # 先按原名和中文片名做不区分大小写的匹配，再限制页码并切片。
+    run_id = snapshot["run_id"]
     query = request.args.get("q", "").strip().casefold()[:100]
-    if query:
-        movies = [row for row in movies
-                  if query in row["title"].casefold() or query in (row.get("title_zh") or "").casefold()]
-    # 限制每页返回量，并保留原有调用方省略参数时的 20 条默认值。
     page_size = request.args.get("page_size", 20, type=int)
     if page_size not in (10, 20, 50, 100):
         page_size = 20
+    page = request.args.get("page", 1, type=int) or 1
+    # 正常路径由 MySQL 完成过滤与分页；只有目录表还没有数据的早期批次才退回 JSON 指标。
+    paged = catalog_page(run_id, query, page, page_size)
+    if paged is not None:
+        return json_payload(paged)
+    movies = latest_analysis(run_id, ("catalog",))["metrics"].get("catalog")
+    if movies is None:
+        return jsonify(error="此批次尚未包含电影目录。"), 404
+    if query:
+        movies = [row for row in movies
+                  if query in row["title"].casefold() or query in (row.get("title_zh") or "").casefold()]
     pages = max(1, (len(movies) + page_size - 1) // page_size)
-    page = min(pages, max(1, request.args.get("page", 1, type=int)))
+    page = min(pages, max(1, page))
     start = (page - 1) * page_size
-    return jsonify(run_id=snapshot["run_id"], total=len(movies), page=page, pages=pages,
-                   movies=movies[start:start + page_size])
+    return json_payload(dict(run_id=run_id, total=len(movies), page=page, pages=pages,
+                             movies=movies[start:start + page_size]))

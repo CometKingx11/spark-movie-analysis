@@ -21,6 +21,23 @@ def connection_options():
     )
 
 
+def _import_catalog(cursor, run_id, rows):
+    # 目录按批次整体替换，重跑同一批次不会留下上一版的行。
+    cursor.execute("DELETE FROM movie_catalog WHERE run_id = %s", (run_id,))
+    cursor.executemany(
+        """
+        INSERT INTO movie_catalog
+            (run_id, movie_id, title, title_zh, release_year, genres, rating_count, average_rating)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+        """,
+        [
+            (run_id, row["movieId"], row["title"], row.get("title_zh"), row.get("year"),
+             row["genres"], row["rating_count"], row.get("average_rating"))
+            for row in rows
+        ],
+    )
+
+
 def import_ranking(manifest, rows, metrics=None):
     with connect() as db, db.cursor() as cursor:
         cursor.execute("""
@@ -64,6 +81,24 @@ def import_ranking(manifest, rows, metrics=None):
                 FOREIGN KEY (run_id) REFERENCES job_runs(run_id)
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
         """)
+        # 电影目录单独建表，让检索和分页由 MySQL 完成，避免每次请求反序列化整份 JSON。
+        # 早期批次没有这张表的数据，查询端会自动退回 analysis_results 里的 catalog 指标。
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS movie_catalog (
+                run_id VARCHAR(64) NOT NULL,
+                movie_id INT NOT NULL,
+                title VARCHAR(512) NOT NULL,
+                title_zh VARCHAR(512) NULL,
+                release_year SMALLINT NULL,
+                genres VARCHAR(255) NOT NULL,
+                rating_count INT UNSIGNED NOT NULL,
+                average_rating DOUBLE NULL,
+                PRIMARY KEY (run_id, movie_id),
+                KEY idx_catalog_title (run_id, title(191)),
+                KEY idx_catalog_title_zh (run_id, title_zh(191)),
+                FOREIGN KEY (run_id) REFERENCES job_runs(run_id)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+        """)
         # 表结构先准备好，再在一次事务中写入批次、榜单、片名和指标。
         try:
             cursor.execute(
@@ -81,6 +116,12 @@ def import_ranking(manifest, rows, metrics=None):
             # 批次号、YARN 应用和代码摘要一致才视为重复导入，其他唯一键冲突继续报错。
             if cursor.fetchone() != (manifest["application_id"], manifest["code_sha256"]):
                 raise
+            # 目录表是后加的：已导入的历史批次在目录为空时补一次，避免旧页面查不到数据。
+            if metrics and metrics.get("catalog"):
+                cursor.execute("SELECT 1 FROM movie_catalog WHERE run_id = %s LIMIT 1", (manifest["run_id"],))
+                if cursor.fetchone() is None:
+                    _import_catalog(cursor, manifest["run_id"], metrics["catalog"])
+                    db.commit()
             return False
 
         cursor.executemany(
@@ -102,6 +143,8 @@ def import_ranking(manifest, rows, metrics=None):
                 [(manifest["run_id"], key, json.dumps(value, ensure_ascii=False, allow_nan=False))
                  for key, value in metrics.items()],
             )
+            if metrics.get("catalog"):
+                _import_catalog(cursor, manifest["run_id"], metrics["catalog"])
         db.commit()
         return True
 
@@ -162,4 +205,43 @@ def latest_analysis(run_id=None, metrics=None):
         "run_id": rows[0]["run_id"],
         "application_id": rows[0]["application_id"],
         "metrics": {row["metric"]: json.loads(row["payload"]) for row in rows},
+    }
+
+
+def has_catalog(run_id):
+    with connect() as db, db.cursor() as cursor:
+        cursor.execute("SELECT 1 FROM movie_catalog WHERE run_id = %s LIMIT 1", (run_id,))
+        return cursor.fetchone() is not None
+
+
+def catalog_page(run_id, query="", page=1, page_size=20):
+    """按批次检索电影目录。该批次没有目录表数据时返回 None，由调用方退回 JSON 指标。"""
+    if not has_catalog(run_id):
+        return None
+    where = "WHERE run_id = %s"
+    params = [run_id]
+    if query:
+        # LOCATE 避免 LIKE 通配符转义问题；9,742 行的全表扫描远快于反序列化整份 JSON。
+        where += " AND (LOCATE(%s, LOWER(title)) > 0 OR LOCATE(%s, LOWER(COALESCE(title_zh, ''))) > 0)"
+        params.extend([query, query])
+    with connect() as db, db.cursor(dictionary=True) as cursor:
+        cursor.execute(f"SELECT COUNT(*) AS total FROM movie_catalog {where}", params)
+        total = cursor.fetchone()["total"]
+        pages = max(1, (total + page_size - 1) // page_size)
+        page = min(pages, max(1, page))
+        cursor.execute(f"""
+            SELECT movie_id, title, title_zh, release_year, genres, rating_count, average_rating
+            FROM movie_catalog {where}
+            ORDER BY movie_id
+            LIMIT %s OFFSET %s
+        """, params + [page_size, (page - 1) * page_size])
+        rows = cursor.fetchall()
+    return {
+        "run_id": run_id, "total": total, "page": page, "pages": pages,
+        "movies": [
+            {"movieId": row["movie_id"], "title": row["title"], "title_zh": row["title_zh"],
+             "year": row["release_year"], "genres": row["genres"],
+             "rating_count": row["rating_count"], "average_rating": row["average_rating"]}
+            for row in rows
+        ],
     }
