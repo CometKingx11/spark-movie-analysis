@@ -73,4 +73,7 @@ footer { color: #426361; display: flex; gap: .65rem 1.3rem; flex-wrap: wrap; fon
   .summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .pair { grid-template-columns: minmax(0, 1fr); }
   .masthead-note { display: none; }
+  /* 窄屏下五个入口放不下一行，改两行显示，避免要横滑才能看到最后一个视图。 */
+  .navigation .frame { flex-wrap: wrap; overflow-x: visible; }
+  .navigation button { padding: .7rem .55rem; }
 }
