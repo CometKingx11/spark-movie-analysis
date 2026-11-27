@@ -24,7 +24,7 @@ def connect(database=None):
         if pool is None:
             pool = pooling.MySQLConnectionPool(
                 pool_name=f"movie_{name}"[:64],
-                pool_size=int(os.getenv("MYSQL_POOL_SIZE", "4")),
+                pool_size=int(os.getenv("MYSQL_POOL_SIZE", "8")),
                 database=name,
                 **options,
             )
