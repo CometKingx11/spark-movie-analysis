@@ -7,8 +7,9 @@
 | 数据概览 | 电影、评分和用户总量，热门电影 Top 10 |
 | 电影与评分 | 高分榜、类型、上映年份、UTC 评分时间、常见标签和评分分布 |
 | 用户洞察 | 按用户查看评分行为和所属群体，跳转至该用户的推荐，查看两项相关性和 K-means 实验 |
-| 个性化推荐 | 已有用户的 Top 5 未评分电影（候选评分次数不少于 5，按置信度收缩后的分数排序）、ALS 评分误差和 Top 5 排序对照 |
-| 电影目录 | 按中文名和原名检索、分页、类型和评分信息 |
+| 个性化推荐 | 已有用户的 Top 5 未评分电影（候选评分次数不少于 5，按置信度收缩后的分数排序）、该用户的历史偏好对照、ALS 评分误差和 Top 5 排序对照 |
+| 电影目录 | 按中文名和原名检索、按类型筛选、分页、类型和评分信息 |
+| 电影详情 | 点击榜单或目录中的片名，从右侧抽屉查看评分分布与用户常见标签 |
 
 ## 在 Windows 运行
 
@@ -82,6 +83,8 @@ PySpark 由集群提供，因此不在 `requirements.txt` 里。如果要在 Win
 | `GET /api/analysis?run=<run_id>` | 概览、八项统计、相关性、聚类和 ALS 评价 |
 | `GET /api/popular-movies` | 当前展示批次的热门榜 |
 | `GET /api/recommendations/<user_id>?run=<run_id>` | 已有用户的 5 部未评分电影 |
-| `GET /api/catalog?run=<run_id>&q=<片名>&page=1` | 按中英文名搜索的电影目录 |
+| `GET /api/catalog?run=<run_id>&q=<片名>&genre=<类型>&page=1` | 按中英文名和类型筛选的电影目录 |
+| `GET /api/movies/<movie_id>?run=<run_id>` | 单片的中英文名、年份、类型、评分分布与常见标签 |
+| `GET /api/users/<user_id>/preferences?run=<run_id>` | 该用户最常看的类型与历史高分电影 |
 
 查询参数 `run` 省略时使用当前展示批次。ECharts 发行文件和许可保存在 `static/vendor/`。Git 提交使用描述阶段成果的中文标题。
