@@ -1,3 +1,6 @@
 Flask>=3,<4
 mysql-connector-python>=9,<10
 python-dotenv>=1,<2
+# Python 3.12 不再自带 distutils，PySpark 的 MLlib 仍会导入它；本地重跑 Spark 作业时需要。
+# PySpark 本身由集群提供，不在本文件内。
+setuptools>=68

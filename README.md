@@ -7,7 +7,7 @@
 | 数据概览 | 电影、评分和用户总量，热门电影 Top 10 |
 | 电影与评分 | 高分榜、类型、上映年份、UTC 评分时间、常见标签和评分分布 |
 | 用户洞察 | 按用户查看评分行为和所属群体，跳转至该用户的推荐，查看两项相关性和 K-means 实验 |
-| 个性化推荐 | 已有用户的 Top 5 未评分电影、ALS 评分误差和 Top 5 排序对照 |
+| 个性化推荐 | 已有用户的 Top 5 未评分电影（候选限定评分次数不少于 5 的电影）、ALS 评分误差和 Top 5 排序对照 |
 | 电影目录 | 按中文名和原名检索、分页、类型和评分信息 |
 
 ## 在 Windows 运行
@@ -35,6 +35,17 @@ python -m venv .venv
 
 已经回传到 Windows 的批次可用 `run_analysis.py --import-run <run_id>` 重新核对和导入。重复导入不会新增同一批次。数据校验和片名回退规则见 [实验与验收记录](docs/实验与验收记录.md)。
 
+### 本地单独重跑 Spark 作业时的环境前提
+
+PySpark 由集群提供，因此不在 `requirements.txt` 里。如果要在 Windows 上用 `local[*]` 单独跑 `spark_jobs/analysis.py`，还需要：
+
+- 安装 `pyspark==3.5.1`，并确认 `setuptools` 已安装——Python 3.12 不再自带 `distutils`，`pyspark.ml` 仍会导入它，缺了会在 `import user_analysis` 处报 `ModuleNotFoundError`；
+- `SPARK_HOME` 必须指向实际存在的 PySpark 安装目录（环境里残留的旧路径会让 `launch_gateway` 直接报 `WinError 2`）；
+- `HADOOP_HOME` 指向带 `winutils.exe` 的 Hadoop Windows 运行目录，否则写文件阶段会缺 `winutils`；
+- 提交参数与集群保持一致（`spark.sql.shuffle.partitions=2`），否则默认 200 个分区会让统计阶段慢一个数量级。
+
+中文片名映射 `movies_zh.csv` 由 `scripts/build_movies_zh.py` 校验或重建，`--verify` 会打印覆盖率与 SHA-256，便于和批次清单里的 `reference_sha256` 对照。
+
 ## 从备份恢复并验收
 
 将已验证的完整批次目录复制到 `artifacts/<run_id>/`，保留 `batch/`、提交时的 `analysis.py` 和 `spark_modules.zip`，并配置原始参考 CSV 目录。使用已有批次恢复时，执行导入和启动命令即可。
@@ -55,7 +66,8 @@ python -m venv .venv
 - HDFS 输入为 `hdfs://node01:9000/bishe/Movie_cxy/raw/ml-latest-small/`，输出为 `hdfs://node01:9000/bishe/Movie_cxy/runs/<run_id>/`。
 - `node01` 在 `/export/Movie_cxy/code/<run_id>/` 接收作业，在 `/export/Movie_cxy/export/<run_id>/` 导出结果。
 - Windows 的 `artifacts/<run_id>/` 保留提交日志、实际提交的代码、Spark 原始结果和经核对的批次信息。新版分析批次的 `events/` 另外保存 Spark 事件日志，可用于核对执行器、阶段、任务和耗时。
-- MySQL 在同一事务里导入批次、榜单和分析数据。页面上的分析、目录、推荐通过运行批次绑定。
+- MySQL 在同一事务里导入批次、榜单、电影目录表和分析数据。页面上的分析、目录、推荐通过运行批次绑定。目录检索走 `movie_catalog` 表的 SQL 过滤与分页，早期没有该表数据的批次会自动退回 `analysis_results` 里的 JSON 指标。
+- JSON 接口带 ETag 与 gzip，批次结果在进程内缓存，重复请求不再重新查询与编码。
 - 环境版本、配置文件和集群资源见 [集群环境](docs/集群环境.md)。
 - 端到端数据流见[系统流程图](docs/系统流程图.md)。
 
