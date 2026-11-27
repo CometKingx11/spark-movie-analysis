@@ -3,11 +3,36 @@ import os
 
 import mysql.connector
 from dotenv import load_dotenv
+from mysql.connector import pooling
 
 
-def connect():
+# 建立一次连接的握手约 90 ms，远大于查询本身的开销，因此按库名缓存连接池。
+# 临时库（验收脚本）会得到各自的池；池被占满时退回直连，不因缺连接直接报错。
+_POOLS = {}
+DEFAULT_DATABASE = "spark_movie_cxy"
+
+
+def database_name():
+    return os.getenv("MYSQL_DATABASE") or DEFAULT_DATABASE
+
+
+def connect(database=None):
+    name = database or database_name()
     options = connection_options()
-    return mysql.connector.connect(database=os.getenv("MYSQL_DATABASE") or "spark_movie_cxy", **options)
+    try:
+        pool = _POOLS.get(name)
+        if pool is None:
+            pool = pooling.MySQLConnectionPool(
+                pool_name=f"movie_{name}"[:64],
+                pool_size=int(os.getenv("MYSQL_POOL_SIZE", "4")),
+                database=name,
+                **options,
+            )
+            _POOLS[name] = pool
+        return pool.get_connection()
+    except mysql.connector.Error:
+        # 池耗尽或初始化失败时退回单次连接，保证请求仍然可用。
+        return mysql.connector.connect(database=name, **options)
 
 
 def connection_options():
@@ -209,9 +234,15 @@ def latest_analysis(run_id=None, metrics=None):
 
 
 def has_catalog(run_id):
-    with connect() as db, db.cursor() as cursor:
-        cursor.execute("SELECT 1 FROM movie_catalog WHERE run_id = %s LIMIT 1", (run_id,))
-        return cursor.fetchone() is not None
+    try:
+        with connect() as db, db.cursor() as cursor:
+            cursor.execute("SELECT 1 FROM movie_catalog WHERE run_id = %s LIMIT 1", (run_id,))
+            return cursor.fetchone() is not None
+    except mysql.connector.ProgrammingError as error:
+        # 目录表是后加的：还没执行过导入的库没有这张表，交给调用方退回 JSON 指标。
+        if error.errno != 1146:
+            raise
+        return False
 
 
 def catalog_page(run_id, query="", page=1, page_size=20):
