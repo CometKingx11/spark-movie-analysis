@@ -1,50 +1,54 @@
-<!doctype html>
-<html lang="zh-CN">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>热门电影榜 · MovieLens 分析</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='4' fill='%23173b3a'/%3E%3Cpath d='M5 17h4v2H5zm0-5h9v2H5zm0-5h14v2H5z' fill='white'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="{{ url_for('static', filename='dashboard.css') }}">
-</head>
-<body>
-  <header><div class="frame"><span class="brand">MovieLens</span> 电影数据分析</div></header>
-  <main class="frame">
-    <section class="intro">
-      <p class="eyebrow">SPARK · MOVIELENS</p>
+{% extends "base.html" %}
+{% block title %}热门电影榜 · MovieLens 分析{% endblock %}
+
+{% block head %}
+  <script src="{{ url_for('static', filename='vendor/echarts.min.js') }}" defer></script>
+  <script src="{{ url_for('static', filename='dashboard.js') }}" defer></script>
+{% endblock %}
+
+{% block content %}
+<main class="shell">
+  <div class="hero">
+    <div>
+      <p class="eyebrow">Spark · MovieLens</p>
       <h1>热门电影榜</h1>
-      <p>按 MovieLens 用户提交的评分次数排名，展示前十部电影及其平均评分。</p>
+      <p class="hero-sub">按 MovieLens 用户提交的评分次数排名，展示前十部电影及其平均评分。</p>
       {% if ranking.run_id %}
-        <dl class="metadata">
-          <div><dt>运行批次</dt><dd>{{ ranking.run_id }}</dd></div>
-          <div><dt>YARN 应用</dt><dd>{{ ranking.application_id }}</dd></div>
-        </dl>
+        <p class="hint" style="margin-top: 10px;">
+          运行批次 <code>{{ ranking.run_id }}</code> · YARN 应用 <code>{{ ranking.application_id }}</code>
+        </p>
       {% endif %}
-    </section>
-    {% if ranking.movies %}
-      <section class="card">
-        <h2>评分次数 Top 10</h2>
-        <div id="ranking-chart" role="img" aria-label="前十部电影的评分次数横向柱状图"></div>
-      </section>
-      <section class="card">
-        <h2>榜单明细</h2>
+    </div>
+  </div>
+
+  {% if ranking.movies %}
+    <section class="card">
+      <div class="card-head"><div><h2>评分次数 Top 10</h2><p class="hint">条形图与明细使用同一批统计结果。</p></div></div>
+      <div class="split split-7-5">
+        <div id="ranking-chart" class="chart chart-tall" role="img" aria-label="前十部电影的评分次数横向柱状图"></div>
         <div class="table-wrap">
           <table>
             <thead><tr><th scope="col">名次</th><th scope="col">电影</th><th scope="col">评分次数</th><th scope="col">平均评分</th></tr></thead>
             <tbody>
               {% for movie in ranking.movies %}
-                <tr><td>{{ movie.rank_number }}</td><th scope="row">{{ movie.title_zh or movie.title }}{% if movie.title_zh %}<small class="original-title">{{ movie.title }}</small>{% endif %}</th><td>{{ movie.rating_count }}</td><td>{{ "%.2f"|format(movie.average_rating) }}</td></tr>
+                <tr>
+                  <td><span class="rank-badge" data-rank="{{ loop.index if loop.index <= 3 else '' }}">{{ movie.rank_number }}</span></td>
+                  <th scope="row">
+                    {{ movie.title_zh or movie.title }}
+                    {% if movie.title_zh %}<small class="original-title">{{ movie.title }}</small>{% endif %}
+                  </th>
+                  <td>{{ movie.rating_count }}</td>
+                  <td><span class="score" data-high="{{ 1 if movie.average_rating >= 4 else 0 }}">{{ "%.2f"|format(movie.average_rating) }}</span></td>
+                </tr>
               {% endfor %}
             </tbody>
           </table>
         </div>
-      </section>
-      <script id="ranking-data" type="application/json">{{ ranking.movies|tojson }}</script>
-      <script src="{{ url_for('static', filename='vendor/echarts.min.js') }}" defer></script>
-      <script src="{{ url_for('static', filename='dashboard.js') }}" defer></script>
-    {% else %}
-      <p class="card">暂无已导入的计算批次。</p>
-    {% endif %}
-  </main>
-</body>
-</html>
+      </div>
+    </section>
+    <script id="ranking-data" type="application/json">{{ ranking.movies|tojson }}</script>
+  {% else %}
+    <p class="card">暂无已导入的计算批次。</p>
+  {% endif %}
+</main>
+{% endblock %}

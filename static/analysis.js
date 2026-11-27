@@ -5,7 +5,7 @@ const byId = (id) => document.getElementById(id);
 const number = (value, digits = 0) => value == null ? "—" : Number(value).toFixed(digits);
 const percent = (value) => value == null ? "—" : (value * 100).toFixed(2) + "%";
 const title = (movie) => movie.title_zh || movie.title;
-const color = "#237e73";
+const esc = (value) => String(value).replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
 const rendered = new Set();
 const charts = new Map();
 let metrics;
@@ -13,6 +13,44 @@ let catalogPage = 1;
 let catalogQuery = "";
 let catalogRequest = 0;
 let recommendRequest = 0;
+
+const PALETTE = ["#0f766e", "#0ea5e9", "#d97706", "#6366f1", "#10b981"];
+const AXIS_LABEL = { color: "#64748b", fontSize: 11 };
+const AXIS_LINE = { lineStyle: { color: "#e2e8f0" } };
+const SPLIT_LINE = { lineStyle: { color: "#eef2f1", type: "dashed" } };
+
+function node(tag, className = "", text = "") {
+  const element = document.createElement(tag);
+  if (className) element.className = className;
+  if (text !== "") element.textContent = text;
+  return element;
+}
+
+function rankBadge(rank) {
+  const badge = node("span", "rank-badge", String(rank));
+  if (rank <= 3) badge.dataset.rank = String(rank);
+  return badge;
+}
+
+function scoreNode(value, digits = 2, high = false) {
+  const score = node("span", "score", number(value, digits));
+  if (high) score.dataset.high = "1";
+  return score;
+}
+
+function genrePills(genres, labels) {
+  const wrap = node("div", "pill-row");
+  for (const genre of (genres || "").split("|").filter(Boolean)) {
+    wrap.append(node("span", "pill", labels.get(genre) || genre));
+  }
+  return wrap;
+}
+
+function metricItem(label, value) {
+  const item = node("span", "metric", label);
+  item.append(node("strong", "", value));
+  return item;
+}
 
 async function api(path, params = {}) {
   const search = new URLSearchParams({run, ...params});
@@ -28,17 +66,38 @@ async function api(path, params = {}) {
 function draw(id, options) {
   const element = byId(id);
   if (!charts.has(id)) charts.set(id, echarts.init(element));
-  charts.get(id).setOption({
-    color: [color, "#ad7443", "#5475a8"],
+  const base = {
+    color: PALETTE,
     animation: false,
-    textStyle: {color: "#315451"},
-    grid: {left: 55, right: 28, top: 22, bottom: 45},
-    tooltip: {trigger: "axis", renderMode: "richText"},
+    textStyle: { color: "#334155", fontFamily: '"Microsoft YaHei", system-ui, sans-serif' },
+    grid: { left: 12, right: 20, top: 24, bottom: 12, containLabel: true },
+    tooltip: {
+      trigger: "axis",
+      backgroundColor: "rgba(255,255,255,0.97)",
+      borderColor: "#e2e8f0",
+      borderWidth: 1,
+      padding: [10, 12],
+      textStyle: { color: "#334155", fontSize: 12, lineHeight: 18 },
+      extraCssText: "box-shadow: 0 8px 24px rgba(15,23,42,.10); border-radius: 10px;",
+    },
+  };
+  // tooltip 单独合并，避免各图表只传 formatter 时丢掉统一的浮层样式。
+  charts.get(id).setOption({
+    ...base,
     ...options,
+    tooltip: {...base.tooltip, ...(options.tooltip || {})},
   }, {notMerge: true});
 }
 
-function showTable(id, columns, rows) {
+function categoryAxis(data, extra = {}) {
+  return { type: "category", data, axisLine: AXIS_LINE, axisTick: { show: false }, axisLabel: AXIS_LABEL, ...extra };
+}
+
+function valueAxis(extra = {}) {
+  return { type: "value", axisLine: { show: false }, axisTick: { show: false }, axisLabel: AXIS_LABEL, splitLine: SPLIT_LINE, ...extra };
+}
+
+function showTable(id, columns, rows, decorate) {
   const table = document.createElement("table");
   const headers = table.createTHead().insertRow();
   for (const label of columns) {
@@ -48,48 +107,69 @@ function showTable(id, columns, rows) {
     headers.append(cell);
   }
   const body = table.createTBody();
-  for (const values of rows) {
+  rows.forEach((values, index) => {
     const row = body.insertRow();
     for (const value of values) {
       const cell = row.insertCell();
       if (value instanceof Node) cell.append(value);
       else cell.textContent = value ?? "—";
     }
-  }
+    if (decorate) decorate(row, values, index);
+  });
   byId(id).replaceChildren(table);
+}
+
+function markCurrent(row, label = "当前采用") {
+  row.dataset.current = "1";
+  row.cells[0].append(node("span", "badge badge-active", label));
 }
 
 function movieName(movie) {
   const name = document.createElement("span");
   name.textContent = title(movie);
   if (movie.title_zh && movie.title !== movie.title_zh) {
-    const original = document.createElement("small");
-    original.className = "original-title";
-    original.textContent = movie.title;
-    name.append(original);
+    name.append(node("small", "original-title", movie.title));
   }
   return name;
 }
 
-function horizontalBars(id, labels, values, formatter) {
+function horizontalBars(id, labels, values, formatter, extra = {}) {
   draw(id, {
-    grid: {left: 8, right: 48, top: 6, bottom: 28, containLabel: true},
-    xAxis: {type: "value"},
-    yAxis: {
-      type: "category", inverse: true, data: labels,
-      axisLabel: {width: window.innerWidth < 650 ? 95 : 200, overflow: "truncate"},
-    },
-    tooltip: {trigger: "axis", renderMode: "richText", formatter},
-    series: [{type: "bar", data: values, label: {show: true, position: "right"}}],
+    grid: { left: 8, right: 52, top: 8, bottom: 12, containLabel: true },
+    xAxis: valueAxis(),
+    yAxis: categoryAxis(labels, {
+      inverse: true,
+      axisLabel: { ...AXIS_LABEL, width: window.innerWidth < 650 ? 96 : 190, overflow: "truncate" },
+    }),
+    tooltip: { formatter },
+    series: [{
+      type: "bar",
+      data: values,
+      barMaxWidth: 16,
+      itemStyle: { borderRadius: [0, 4, 4, 0], color: PALETTE[0] },
+      label: { show: true, position: "right", color: "#334155", fontSize: 11 },
+      ...extra,
+    }],
   });
 }
 
 function lineChart(id, labels, values, name, formatter) {
   draw(id, {
-    xAxis: {type: "category", data: labels, axisLabel: {hideOverlap: true}},
-    yAxis: {type: "value", minInterval: 1},
-    tooltip: {trigger: "axis", renderMode: "richText", formatter},
-    series: [{type: "line", name, data: values, showSymbol: false, areaStyle: {opacity: 0.08}}],
+    grid: { left: 12, right: 22, top: 24, bottom: 12, containLabel: true },
+    xAxis: categoryAxis(labels, { axisLabel: { ...AXIS_LABEL, hideOverlap: true } }),
+    yAxis: valueAxis({ minInterval: 1 }),
+    tooltip: { formatter },
+    series: [{
+      type: "line", name, data: values, showSymbol: false, smooth: true,
+      lineStyle: { width: 2, color: PALETTE[0] },
+      areaStyle: {
+        opacity: 1,
+        color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+          { offset: 0, color: "rgba(15,118,110,0.22)" },
+          { offset: 1, color: "rgba(15,118,110,0.02)" },
+        ]),
+      },
+    }],
   });
 }
 
@@ -111,10 +191,15 @@ function ranking(chartId, tableId, movies, metric) {
     metric === "rating_count" ? row.rating_count : Number(number(row.average_rating, 3))
   )), ([point]) => {
     const row = movies[point.dataIndex];
-    return title(row) + "\n评分次数 " + row.rating_count + "\n平均评分 " + number(row.average_rating, 2);
+    return `<strong>${esc(title(row))}</strong><br>评分次数 ${row.rating_count} · 平均评分 ${number(row.average_rating, 2)}`;
   });
   showTable(tableId, ["名次", "电影", "评分次数", "平均评分"],
-    movies.map((row, index) => [index + 1, movieName(row), row.rating_count, number(row.average_rating, 2)]));
+    movies.map((row, index) => [
+      rankBadge(index + 1),
+      movieName(row),
+      row.rating_count,
+      scoreNode(row.average_rating, 2, metric !== "rating_count" && row.average_rating >= 4),
+    ]));
 }
 
 function renderFilms() {
@@ -122,28 +207,31 @@ function renderFilms() {
   horizontalBars("genre-chart", metrics.genres.map((row) => row.label), metrics.genres.map((row) => row.movie_count),
     ([point]) => {
       const row = metrics.genres[point.dataIndex];
-      return row.label + "\n电影数 " + row.movie_count + "\n评分次数 " + row.rating_count
-        + "\n平均评分 " + number(row.average_rating, 2);
+      return `<strong>${esc(row.label)}</strong><br>电影 ${row.movie_count} 部 · 评分 ${row.rating_count.toLocaleString()} 次<br>平均评分 ${number(row.average_rating, 2)}`;
     });
   const distribution = metrics.rating_distribution;
   draw("distribution-chart", {
-    xAxis: {type: "category", data: distribution.map((row) => number(row.rating, 1))},
-    yAxis: {type: "value", minInterval: 1},
+    grid: { left: 12, right: 20, top: 24, bottom: 12, containLabel: true },
+    xAxis: categoryAxis(distribution.map((row) => number(row.rating, 1))),
+    yAxis: valueAxis({ minInterval: 1 }),
     tooltip: {
-      trigger: "axis", renderMode: "richText",
       formatter: ([point]) => {
         const row = distribution[point.dataIndex];
-        return number(row.rating, 1) + " 分\n" + row.count + " 条 · " + percent(row.count / metrics.overview.ratings);
+        return `<strong>${number(row.rating, 1)} 分</strong><br>${row.count.toLocaleString()} 条 · ${percent(row.count / metrics.overview.ratings)}`;
       },
     },
-    series: [{type: "bar", data: distribution.map((row) => row.count)}],
+    series: [{
+      type: "bar",
+      data: distribution.map((row) => row.count),
+      barMaxWidth: 34,
+      itemStyle: { borderRadius: [4, 4, 0, 0], color: PALETTE[0] },
+    }],
   });
   byId("year-note").textContent = "无法识别上映年份的 " + metrics.overview.unknown_year + " 部电影单独计数。";
   lineChart("year-chart", metrics.years.map((row) => row.year), metrics.years.map((row) => row.movie_count), "电影数量",
     ([point]) => {
       const row = metrics.years[point.dataIndex];
-      return row.year + " 年\n电影数 " + row.movie_count + "\n评分次数 " + row.rating_count
-        + "\n平均评分 " + number(row.average_rating, 2);
+      return `<strong>${row.year} 年</strong><br>电影 ${row.movie_count} 部 · 评分 ${row.rating_count.toLocaleString()} 次<br>平均评分 ${number(row.average_rating, 2)}`;
     });
 
   const weekdays = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
@@ -151,26 +239,31 @@ function renderFilms() {
   const counts = new Map(metrics.rating_time.heatmap.map((row) => [row.weekday + ":" + row.hour, row.count]));
   const cells = weekdays.flatMap((_, day) => hours.map((_, hour) => [hour, day, counts.get(day + ":" + hour) || 0]));
   draw("heat-chart", {
-    grid: {left: 60, right: 25, top: 15, bottom: 70},
+    grid: { left: 46, right: 20, top: 10, bottom: 58, containLabel: true },
     tooltip: {
-      trigger: "item", renderMode: "richText",
-      formatter: ({data}) => weekdays[data[1]] + " " + hours[data[0]] + ":00 UTC · " + data[2] + " 条",
+      trigger: "item",
+      formatter: ({data}) => `<strong>${weekdays[data[1]]} ${hours[data[0]]}:00 UTC</strong><br>${data[2].toLocaleString()} 条评分`,
     },
-    xAxis: {type: "category", data: hours},
-    yAxis: {type: "category", data: weekdays, inverse: true},
-    visualMap: {min: 0, max: Math.max(...cells.map((cell) => cell[2])), orient: "horizontal", left: "center", bottom: 2,
-      inRange: {color: ["#edf5f1", "#67b1a4", "#175b50"]}},
-    series: [{type: "heatmap", data: cells}],
+    xAxis: categoryAxis(hours, { splitArea: { show: false } }),
+    yAxis: categoryAxis(weekdays, { inverse: true, splitArea: { show: false } }),
+    visualMap: {
+      min: 0, max: Math.max(...cells.map((cell) => cell[2])),
+      orient: "horizontal", left: "center", bottom: 0, itemWidth: 10, itemHeight: 90,
+      textStyle: { color: "#64748b", fontSize: 10 },
+      inRange: { color: ["#f0f7f5", "#a7d3cb", "#4f9c92", "#0f766e"] },
+    },
+    series: [{type: "heatmap", data: cells, itemStyle: { borderColor: "rgba(255,255,255,.6)", borderWidth: 1 }}],
   });
   const monthly = monthlySeries(metrics.rating_time.monthly);
-  lineChart("month-chart", monthly.map((row) => row.month), monthly.map((row) => row.count), "每月评分次数");
-  // Flask 进程可能还在使用旧模板。图表容器缺失时，已有明细表仍可独立渲染。
+  lineChart("month-chart", monthly.map((row) => row.month), monthly.map((row) => row.count), "每月评分次数",
+    ([point]) => `<strong>${point.name}</strong><br>${point.value.toLocaleString()} 条评分`);
   if (byId("tags-chart")) {
     const topTags = metrics.tags.slice(0, 10);
     horizontalBars("tags-chart", topTags.map((row) => row.tag), topTags.map((row) => row.count),
-      ([point]) => point.name + " · " + point.value + " 次");
+      ([point]) => `${esc(point.name)} · ${point.value} 次`);
   }
-  showTable("tags-table", ["名次", "标签", "出现次数"], metrics.tags.map((row, index) => [index + 1, row.tag, row.count]));
+  showTable("tags-table", ["名次", "标签", "出现次数"],
+    metrics.tags.map((row, index) => [index + 1, row.tag, row.count]));
 }
 
 function renderUsers() {
@@ -191,10 +284,21 @@ function renderUsers() {
     const row = metrics.user_behavior.find((user) => user.userId === Number(behavior.value));
     if (!row) return;
     const group = assignments.get(row.userId);
-    byId("behavior-group").textContent = group == null ? "此批次暂无该用户的分群信息。"
-      : "所属群体 " + group + " · 可在下方群体对比中查看该组的整体评分特征。";
-    showTable("behavior-table", ["评分次数", "平均评分", "最高评分", "最低评分", "评分方差"],
-      [[row.rating_count, number(row.average_rating, 2), row.max_rating, row.min_rating, number(row.variance, 3)]]);
+    const badge = byId("behavior-group");
+    badge.textContent = group == null ? "暂无分群信息" : "所属群体 " + group;
+    badge.classList.toggle("badge-muted", group == null);
+    const stats = [
+      ["评分次数", row.rating_count.toLocaleString()],
+      ["平均评分", number(row.average_rating, 2)],
+      ["最高评分", row.max_rating],
+      ["最低评分", row.min_rating],
+      ["评分方差", number(row.variance, 3)],
+    ];
+    byId("behavior-stats").replaceChildren(...stats.map(([label, value]) => {
+      const box = node("div", "stat");
+      box.append(node("span", "", label), node("strong", "", String(value)));
+      return box;
+    }));
   }
   behavior.addEventListener("change", showBehavior);
   showBehavior();
@@ -211,9 +315,11 @@ function renderUsers() {
   function showCorrelation() {
     const group = metrics.correlations[selector.value];
     const xLabel = selector.value === "user_activity" ? "评分次数" : "标签数";
-    byId("correlation-summary").textContent = "样本量 " + group.sample_size.toLocaleString()
-      + " · Spearman " + number(group.spearman, 3) + " · Pearson " + number(group.pearson, 3)
-      + "。相关系数描述关联程度。";
+    byId("correlation-summary").replaceChildren(
+      metricItem("样本量", group.sample_size.toLocaleString()),
+      metricItem("Spearman", number(group.spearman, 3)),
+      metricItem("Pearson", number(group.pearson, 3)),
+    );
     const interpretation = byId("correlation-interpretation");
     if (interpretation) {
       interpretation.hidden = selector.value === "user_activity";
@@ -224,14 +330,20 @@ function renderUsers() {
         + "。筛选改变了样本构成，两个系数描述的是各自样本中的关联。";
     }
     draw("correlation-chart", {
-      grid: {left: 55, right: 28, top: 30, bottom: 55},
-      xAxis: {type: "value", name: xLabel, nameLocation: "middle", nameGap: 30},
-      yAxis: {type: "value", min: 0.5, max: 5, name: "平均评分"},
-      tooltip: {trigger: "item", renderMode: "richText", formatter: ({data}) => (
-        "编号 " + data[2] + "\n" + xLabel + " " + data[0] + "\n平均评分 " + number(data[1], 2)
-      )},
-      series: [{type: "scatter", symbolSize: group.sample_size > 1000 ? 5 : 7, itemStyle: {opacity: .42},
-        data: group.points.map((row) => [row[group.x], row[group.y], row.userId ?? row.movieId])}],
+      grid: { left: 12, right: 24, top: 30, bottom: 26, containLabel: true },
+      xAxis: valueAxis({ name: xLabel, nameLocation: "middle", nameGap: 20, nameTextStyle: { color: "#64748b", fontSize: 11 } }),
+      yAxis: valueAxis({ min: 0.5, max: 5, name: "平均评分", nameTextStyle: { color: "#64748b", fontSize: 11 } }),
+      tooltip: {
+        trigger: "item",
+        formatter: ({data}) => `编号 ${data[2]}<br>${xLabel} ${data[0]} · 平均评分 ${number(data[1], 2)}`,
+      },
+      series: [{
+        type: "scatter",
+        symbolSize: group.sample_size > 1000 ? 5 : 7,
+        itemStyle: { color: PALETTE[0], opacity: 0.35 },
+        emphasis: { itemStyle: { opacity: 0.9 } },
+        data: group.points.map((row) => [row[group.x], row[group.y], row.userId ?? row.movieId]),
+      }],
     });
   }
   selector.addEventListener("change", showCorrelation);
@@ -245,15 +357,36 @@ function renderUsers() {
     + "每个 K 用两个随机种子复跑，优先比较两次均达到最小群体人数的方案。"
     + "平均轮廓系数与最高值相差不超过 0.02 时，选较小的 K。";
   const groupLabels = cluster.groups.map((row) => "群体 " + row.group);
-  horizontalBars("cluster-chart", groupLabels, cluster.groups.map((row) => row.users));
+  horizontalBars("cluster-chart", groupLabels, cluster.groups.map((row) => row.users),
+    ([point]) => `${esc(point.name)} · ${point.value} 人`);
+  const highlight = (k) => k === cluster.selected_k;
   draw("silhouette-chart", {
-    legend: {data: ["平均轮廓系数", "种子 42", "种子 43"]},
-    grid: {left: 50, right: 24, top: 42, bottom: 35},
-    xAxis: {type: "category", data: cluster.comparison.map((row) => "K=" + row.k)},
-    yAxis: {type: "value", min: 0, max: 1},
-    series: [{type: "line", name: "平均轮廓系数", data: cluster.comparison.map((row) => row.mean_silhouette)},
-      ...[42, 43].map((seed) => ({type: "line", name: "种子 " + seed,
-        data: cluster.experiments.filter((row) => row.seed === seed).map((row) => row.silhouette)}))],
+    grid: { left: 12, right: 24, top: 38, bottom: 12, containLabel: true },
+    legend: { data: ["平均轮廓系数", "种子 42", "种子 43"], top: 0, itemWidth: 10, itemHeight: 8,
+      textStyle: { color: "#64748b", fontSize: 11 } },
+    xAxis: categoryAxis(cluster.comparison.map((row) => "K=" + row.k)),
+    yAxis: valueAxis({ min: 0, max: 1 }),
+    tooltip: { trigger: "axis" },
+    series: [
+      {
+        type: "line", name: "平均轮廓系数", smooth: true, symbolSize: 7,
+        lineStyle: { width: 2.5, color: PALETTE[0] },
+        itemStyle: { color: PALETTE[0] },
+        data: cluster.comparison.map((row) => ({
+          value: row.mean_silhouette,
+          symbolSize: highlight(row.k) ? 11 : 7,
+          itemStyle: highlight(row.k) ? { color: "#d97706", borderColor: "#fff", borderWidth: 2 } : undefined,
+          label: highlight(row.k) ? { show: true, position: "top", color: "#d97706", fontSize: 11,
+            formatter: "K=" + row.k + " 选中" } : undefined,
+        })),
+      },
+      ...[42, 43].map((seed, index) => ({
+        type: "line", name: "种子 " + seed, smooth: true, symbolSize: 4,
+        lineStyle: { width: 1.5, type: "dashed", color: [PALETTE[1], PALETTE[3]][index] },
+        itemStyle: { color: [PALETTE[1], PALETTE[3]][index] },
+        data: cluster.experiments.filter((row) => row.seed === seed).map((row) => row.silhouette),
+      })),
+    ],
   });
   const mostActive = cluster.groups.at(-1);
   const clusterInterpretation = byId("cluster-interpretation");
@@ -262,25 +395,51 @@ function renderUsers() {
       + number(mostActive.average_count, 1) + " 次。"
       + "平均分反映打分高低，评分方差反映同一用户给分的波动。";
   }
-  for (const [id, field, digits] of [
-    ["cluster-count-chart", "average_count", 1],
-    ["cluster-rating-chart", "average_rating", 2],
-    ["cluster-variance-chart", "average_variance", 3],
+  for (const [id, field, digits, color] of [
+    ["cluster-count-chart", "average_count", 1, PALETTE[0]],
+    ["cluster-rating-chart", "average_rating", 2, PALETTE[1]],
+    ["cluster-variance-chart", "average_variance", 3, PALETTE[2]],
   ]) {
     if (!byId(id)) continue;
     horizontalBars(id, groupLabels, cluster.groups.map((row) => Number(number(row[field], digits))),
-      ([point]) => point.name + " · " + number(point.value, digits));
+      ([point]) => `${esc(point.name)} · ${number(point.value, digits)}`,
+      { itemStyle: { borderRadius: [0, 4, 4, 0], color } });
   }
   showTable("cluster-table", ["群体", "用户数", "平均评分次数", "平均评分", "平均评分方差"],
     cluster.groups.map((row) => ["群体 " + row.group, row.users, number(row.average_count, 1),
       number(row.average_rating, 2), number(row.average_variance, 3)]));
 }
 
+function renderRecommendationCards(movies, labels) {
+  const wrap = byId("recommend-cards");
+  wrap.replaceChildren(...movies.map((row) => {
+    const card = node("article", "rec-card");
+    const top = node("div", "rec-top");
+    top.append(rankBadge(row.rank));
+    const scoreWrap = node("div", "rec-score");
+    scoreWrap.append(node("span", "rec-score-label", "排序分"));
+    scoreWrap.append(scoreNode(row.score ?? row.prediction, 3, true));
+    top.append(scoreWrap);
+    card.append(top);
+
+    const heading = node("div", "rec-title", title(row));
+    if (row.title_zh && row.title !== row.title_zh) heading.append(node("small", "", row.title));
+    card.append(heading);
+    card.append(genrePills(row.genres, labels));
+
+    const foot = node("div", "rec-foot");
+    foot.append(node("span", "", "历史评分数"));
+    foot.append(node("strong", "", String(row.rating_count ?? "—")));
+    card.append(foot);
+    return card;
+  }));
+}
+
 async function loadRecommendations(userId) {
-  // 用户连续提交时，仅允许最后一次请求更新推荐表和提示。
+  // 用户连续提交时，仅允许最后一次请求更新推荐卡片和提示。
   const request = ++recommendRequest;
   const status = byId("recommend-status");
-  byId("recommend-table").replaceChildren();
+  byId("recommend-cards").replaceChildren();
   userId = userId.trim().replace(/^0+/, "");
   if (!/^[1-9][0-9]{0,9}$/.test(userId)) {
     status.textContent = "请输入有效的正整数用户编号。";
@@ -292,11 +451,7 @@ async function loadRecommendations(userId) {
     if (request !== recommendRequest) return;
     status.textContent = "用户 " + result.user_id + " 的 " + result.movies.length + " 条推荐";
     const genreLabels = new Map(metrics.genres.map((row) => [row.genre, row.label]));
-    // 名次按收缩后的分数排定，表格也显示同一个分数；旧批次没有 score 字段时退回原始预测分。
-    showTable("recommend-table", ["名次", "电影", "类型", "历史评分数", "排序分"], result.movies.map((row) => [
-      row.rank, movieName(row), row.genres?.split("|").map((genre) => genreLabels.get(genre) || genre).join("、"),
-      row.rating_count, number(row.score ?? row.prediction, 3),
-    ]));
+    renderRecommendationCards(result.movies, genreLabels);
   } catch (error) {
     if (request === recommendRequest) byId("recommend-status").textContent = error.message;
   }
@@ -312,7 +467,14 @@ function renderRecommendations() {
     event.preventDefault();
     loadRecommendations(byId("recommend-user").value);
   });
+  for (const button of document.querySelectorAll("[data-quick-user]")) {
+    button.addEventListener("click", () => {
+      byId("recommend-user").value = button.dataset.quickUser;
+      loadRecommendations(button.dataset.quickUser);
+    });
+  }
   loadRecommendations(byId("recommend-user").value);
+
   const experiment = metrics.als;
   // 候选门槛随批次走：早期批次的展示候选没有门槛，提示文字保持原样。
   if (experiment.display_min_rating_count) {
@@ -323,13 +485,19 @@ function renderRecommendations() {
   byId("als-note").textContent = "选定 rank=" + experiment.selected_rank + "，regParam=" + experiment.selected_reg_param
     + "。测试集预测覆盖率 " + percent(experiment.test.coverage)
     + "。基线为训练集电影均分，两者在同一组可预测样本上比较。";
+
   showTable("als-test", ["测试方法", "RMSE", "MAE", "评价样本数"], [
-    ["ALS", number(experiment.test.rmse, 4), number(experiment.test.mae, 4), experiment.test.predicted],
-    ["电影均分基线", number(experiment.test.baseline_rmse, 4), number(experiment.test.baseline_mae, 4), experiment.test.predicted],
-  ]);
+    ["ALS", number(experiment.test.rmse, 4), number(experiment.test.mae, 4), experiment.test.predicted.toLocaleString()],
+    ["电影均分基线", number(experiment.test.baseline_rmse, 4), number(experiment.test.baseline_mae, 4), experiment.test.predicted.toLocaleString()],
+  ], (row, values, index) => { if (index === 0) markCurrent(row); });
+
+  const bestIndex = experiment.validation.findIndex((row) => row.rank === experiment.selected_rank
+    && Number(row.reg_param) === Number(experiment.selected_reg_param));
   showTable("als-validation", ["rank", "regParam", "RMSE", "MAE", "预测覆盖率", "训练耗时（秒）"],
     experiment.validation.map((row) => [row.rank, row.reg_param, number(row.rmse, 4), number(row.mae, 4),
-      percent(row.coverage), number(row.train_seconds, 1)]));
+      percent(row.coverage), number(row.train_seconds, 1)]),
+    (row, values, index) => { if (index === bestIndex) markCurrent(row); });
+
   const ranking = experiment.ranking;
   const rankingNote = byId("als-ranking-note");
   if (!ranking) {
@@ -341,9 +509,12 @@ function renderRecommendations() {
     + "使用同一组测试高分电影计算召回率和考虑命中位置的 NDCG。";
   const labels = {popularity: "热门电影", als: "ALS", als_min_ratings: "ALS（至少 " + ranking.low_support_threshold + " 条评分）",
     als_confidence: "ALS（置信度收缩，m=" + (ranking.confidence_m ?? "—") + "）"};
+  const currentMethod = ranking.methods.some((row) => row.method === "als_confidence") ? "als_confidence" : "als_min_ratings";
   showTable("als-ranking", ["方法", "Recall@5", "NDCG@5", "候选可覆盖的高分电影", "低样本推荐占比"],
-    ranking.methods.map((row) => [labels[row.method], percent(row.recall), number(row.ndcg, 4),
-      row.eligible_targets + " / " + ranking.targets, percent(row.recommended ? row.low_support / row.recommended : 0)]));
+    ranking.methods.map((row) => [labels[row.method] ?? row.method, percent(row.recall), number(row.ndcg, 4),
+      row.eligible_targets.toLocaleString() + " / " + ranking.targets.toLocaleString(),
+      percent(row.recommended ? row.low_support / row.recommended : 0)]),
+    (row, values, index) => { if (ranking.methods[index].method === currentMethod) markCurrent(row); });
 }
 
 function updateCatalogPagination(result) {
@@ -380,8 +551,8 @@ async function loadCatalog() {
     const labels = new Map(metrics.genres.map((row) => [row.genre, row.label]));
     showTable("catalog-table", ["电影", "上映年份", "类型", "评分次数", "平均评分"],
       result.movies.map((row) => [
-        movieName(row), row.year ?? "未知", row.genres.split("|").map((genre) => labels.get(genre) || genre).join("、"),
-        row.rating_count, number(row.average_rating, 2),
+        movieName(row), row.year ?? "未知", genrePills(row.genres, labels),
+        row.rating_count, scoreNode(row.average_rating, 2, row.average_rating >= 4),
       ]));
   } catch (error) {
     if (request === catalogRequest) {
@@ -410,6 +581,17 @@ function renderCatalog() {
     loadCatalog();
   });
   loadCatalog();
+}
+
+function initTabs() {
+  const tabs = [...document.querySelectorAll("[data-tab]")];
+  const panels = [...document.querySelectorAll("[data-panel]")];
+  if (!tabs.length) return;
+  const select = (name) => {
+    tabs.forEach((tab) => tab.setAttribute("aria-selected", String(tab.dataset.tab === name)));
+    panels.forEach((panel) => { panel.hidden = panel.dataset.panel !== name; });
+  };
+  tabs.forEach((tab) => tab.addEventListener("click", () => select(tab.dataset.tab)));
 }
 
 const pages = {
@@ -443,6 +625,7 @@ async function start() {
     metrics = (await api("/api/analysis")).metrics;
     if (!metrics.overview) throw new Error("此批次暂无分析结果。");
     byId("load-status").hidden = true;
+    initTabs();
     document.querySelectorAll("[data-page]").forEach((button) => button.addEventListener("click", () => {
       location.hash = button.dataset.page;
       window.scrollTo(0, 0);
