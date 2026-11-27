@@ -313,6 +313,11 @@ function renderRecommendations() {
   });
   loadRecommendations(byId("recommend-user").value);
   const experiment = metrics.als;
+  // 候选门槛随批次走：早期批次的展示候选没有门槛，提示文字保持原样。
+  if (experiment.display_min_rating_count) {
+    byId("recommend-hint").textContent = "ALS 排序分用于比较候选电影，可超过 5。历史评分数表示该电影在"
+      + "数据集中收到的评分条数；候选只包含评分次数不少于 " + experiment.display_min_rating_count + " 的电影。";
+  }
   byId("als-note").textContent = "选定 rank=" + experiment.selected_rank + "，regParam=" + experiment.selected_reg_param
     + "。测试集预测覆盖率 " + percent(experiment.test.coverage)
     + "。基线为训练集电影均分，两者在同一组可预测样本上比较。";
