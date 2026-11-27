@@ -97,6 +97,7 @@ def evaluate_models(ratings):
             "selected_rank": best["rank"], "selected_reg_param": best["reg_param"],
             "validation": comparisons, "test": final, "ranking": ranking,
             "baseline": "training_movie_mean_or_global_mean",
+            "display_min_rating_count": MIN_RATING_COUNT,
         }
     finally:
         splits.unpersist()
@@ -179,12 +180,14 @@ def evaluate_ranking(model, test, training):
         support.unpersist()
 
 
-def recommend_movies(model, ratings, catalog):
-    users = ratings.select("userId").distinct()
-    known_items = model.itemFactors.select(F.col("id").alias("movieId"))
+def recommend_movies(model, history, catalog):
+    # 展示候选与 Top 5 对照实验的结论保持一致：只从评分次数达到 MIN_RATING_COUNT 的电影中选，
+    # 否则预测分几乎不区分候选，页面会把只有一两条评分的冷门片排进前五。
+    users = history.select("userId").distinct()
+    eligible = catalog.where(F.col("rating_count") >= MIN_RATING_COUNT).select("movieId")
     movie_fields = ("movieId", "title", "title_zh", "genres", "rating_count")
     movies = {row.movieId: row.asDict() for row in catalog.select(*movie_fields).collect()}
     return [
         {**movies[row.movieId], **row.asDict(), "display_rating": min(5.0, max(0.5, row.prediction))}
-        for row in als_top_movies(model, ratings, users, known_items)
+        for row in als_top_movies(model, history, users, eligible)
     ]

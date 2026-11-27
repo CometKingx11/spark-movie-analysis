@@ -106,6 +106,8 @@ def validate_recommendations(metrics, reference):
         or sum(bool(row.get("title_zh")) for row in catalog.values()) != metrics["overview"]["translated_movies"]
     ):
         raise ValueError("The catalog or recommendation population does not match the source.")
+    # 展示用的推荐必须满足批次声明的最小评分次数门槛（旧批次没有该字段，跳过此检查）。
+    minimum = metrics["als"].get("display_min_rating_count")
     for user, rows in recommendations.items():
         if len(rows) != 5 or len({row["movieId"] for row in rows}) != 5:
             raise ValueError(f"Expected five unique recommendations for user {user}.")
@@ -115,6 +117,7 @@ def validate_recommendations(metrics, reference):
             movie = catalog[row["movieId"]]
             if (
                 (int(user), row["movieId"]) in seen
+                or (minimum is not None and movie["rating_count"] < minimum)
                 or row["title"] != movie["title"]
                 or row.get("title_zh") != movie.get("title_zh")
                 or ("rating_count" in row and (row["rating_count"], row["genres"]) != (movie["rating_count"], movie["genres"]))
