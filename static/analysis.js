@@ -563,7 +563,7 @@ function renderPreference(profile, labels) {
   genreBlock.append(node("span", "pref-label", "最常看的类型"));
   if (profile.genres.length) {
     const pills = node("div", "pill-row");
-    for (const row of profile.genres) {
+    for (const row of profile.genres.slice(0, 3)) {
       const pill = node("button", "pill pill-btn", (labels.get(row.genre) || row.genre) + " · " + row.count);
       pill.type = "button";
       pill.dataset.genre = row.genre;
@@ -598,7 +598,29 @@ function renderPreference(profile, labels) {
   panel.hidden = false;
 }
 
-function renderRecommendationCards(movies, labels) {
+// 推荐理由：把这部电影的类型与该用户的历史评分对上，说明它为什么值得排在前面。
+// 用户在某类型上不足 5 条评分时不算数，避免「2 部片打 5 分」这种没有说服力的依据。
+function recommendationReason(movie, profile, labels) {
+  if (!profile || !profile.genre_stats) return null;
+  const stats = profile.genre_stats;
+  const matched = (movie.genres || "").split("|").filter(Boolean)
+    .map((genre) => [genre, stats[genre]])
+    .filter(([, item]) => item && item.count >= 5)
+    .sort((a, b) => b[1].count - a[1].count);
+  const line = node("p", "rec-reason");
+  if (matched.length) {
+    const [genre, item] = matched[0];
+    line.append(node("span", "rec-reason-tag", "偏好"));
+    line.append(node("span", "", "你给「" + (labels.get(genre) || genre) + "」类电影平均打 "
+      + number(item.average_rating, 2) + " 分（" + item.count + " 部）"));
+    return line;
+  }
+  line.append(node("span", "rec-reason-tag", "参考"));
+  line.append(node("span", "", "类型与你的历史偏好重合较少，主要按 ALS 预测分排序"));
+  return line;
+}
+
+function renderRecommendationCards(movies, labels, profile) {
   const wrap = byId("recommend-cards");
   wrap.replaceChildren(...movies.map((row) => {
     const card = node("article", "rec-card");
@@ -614,6 +636,9 @@ function renderRecommendationCards(movies, labels) {
     if (row.title_zh && row.title !== row.title_zh) heading.append(node("small", "", row.title));
     card.append(heading);
     card.append(genrePills(row.genres, labels));
+
+    const reason = recommendationReason(row, profile, labels);
+    if (reason) card.append(reason);
 
     const foot = node("div", "rec-foot");
     foot.append(node("span", "", "历史评分数"));
@@ -644,7 +669,7 @@ async function loadRecommendations(userId) {
     if (request !== recommendRequest) return;
     status.textContent = "用户 " + result.user_id + " 的 " + result.movies.length + " 条推荐";
     const genreLabels = new Map(metrics.genres.map((row) => [row.genre, row.label]));
-    renderRecommendationCards(result.movies, genreLabels);
+    renderRecommendationCards(result.movies, genreLabels, profile);
     renderPreference(profile, genreLabels);
   } catch (error) {
     if (request === recommendRequest) {

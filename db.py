@@ -63,6 +63,16 @@ def _import_catalog(cursor, run_id, rows):
     )
 
 
+def _ensure_column(cursor, table, column, definition):
+    """按需补列。CREATE TABLE IF NOT EXISTS 不会改动已存在的表，旧库需要这一步。"""
+    cursor.execute("""
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = DATABASE() AND table_name = %s AND column_name = %s
+    """, (table, column))
+    if cursor.fetchone() is None:
+        cursor.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+
+
 def _import_profiles(cursor, run_id, profiles):
     """写入电影画像与用户偏好。两类数据都由参考 CSV 汇总而来，按批次整体替换。"""
     movies = profiles.get("movies") or []
@@ -78,11 +88,13 @@ def _import_profiles(cursor, run_id, profiles):
     if users:
         cursor.executemany(
             """
-            INSERT INTO user_profiles (run_id, user_id, rating_count, average_rating, top_genres, top_movies)
-            VALUES (%s, %s, %s, %s, %s, %s)
+            INSERT INTO user_profiles
+                (run_id, user_id, rating_count, average_rating, top_genres, top_movies, genre_stats)
+            VALUES (%s, %s, %s, %s, %s, %s, %s)
             """,
             [(run_id, row["userId"], row["rating_count"], row["average_rating"],
-              json.dumps(row["genres"], ensure_ascii=False), json.dumps(row["movies"], ensure_ascii=False))
+              json.dumps(row["genres"], ensure_ascii=False), json.dumps(row["movies"], ensure_ascii=False),
+              json.dumps(row.get("genre_stats") or {}, ensure_ascii=False))
              for row in users],
         )
 
@@ -168,10 +180,13 @@ def import_ranking(manifest, rows, metrics=None, profiles=None):
                 average_rating DOUBLE NOT NULL,
                 top_genres JSON NOT NULL,
                 top_movies JSON NOT NULL,
+                genre_stats JSON NULL,
                 PRIMARY KEY (run_id, user_id),
                 FOREIGN KEY (run_id) REFERENCES job_runs(run_id)
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
         """)
+        # genre_stats 是后加的列：老库建表时没有，这里补一次再写数据。
+        _ensure_column(cursor, "user_profiles", "genre_stats", "JSON NULL")
         # 表结构先准备好，再在一次事务中写入批次、榜单、片名和指标。
         try:
             cursor.execute(
@@ -195,10 +210,18 @@ def import_ranking(manifest, rows, metrics=None, profiles=None):
                 if cursor.fetchone() is None:
                     _import_catalog(cursor, manifest["run_id"], metrics["catalog"])
                     db.commit()
-            # 画像表同样是后加的：重复导入时若为空则补写，历史批次不用重跑 Spark。
+            # 画像表同样是后加的：重复导入时若为空、或旧行缺 genre_stats，就补写一次，
+            # 历史批次不用重跑 Spark。
             if profiles and profiles.get("movies"):
                 cursor.execute("SELECT 1 FROM movie_profiles WHERE run_id = %s LIMIT 1", (manifest["run_id"],))
-                if cursor.fetchone() is None:
+                incomplete = cursor.fetchone() is None
+                if not incomplete:
+                    cursor.execute(
+                        "SELECT 1 FROM user_profiles WHERE run_id = %s AND genre_stats IS NULL LIMIT 1",
+                        (manifest["run_id"],),
+                    )
+                    incomplete = cursor.fetchone() is not None
+                if incomplete:
                     _import_profiles(cursor, manifest["run_id"], profiles)
                     db.commit()
             return False
@@ -383,14 +406,21 @@ def user_preference(run_id, user_id):
     with connect() as db, db.cursor(dictionary=True) as cursor:
         try:
             cursor.execute("""
+                SELECT rating_count, average_rating, top_genres, top_movies, genre_stats
+                FROM user_profiles WHERE run_id = %s AND user_id = %s
+            """, (run_id, user_id))
+            row = cursor.fetchone()
+        except mysql.connector.ProgrammingError as error:
+            if error.errno == 1146:
+                return None
+            if error.errno != 1054:
+                raise
+            # 补列之前建立的库没有 genre_stats，先按旧结构取，重新导入时会补上。
+            cursor.execute("""
                 SELECT rating_count, average_rating, top_genres, top_movies
                 FROM user_profiles WHERE run_id = %s AND user_id = %s
             """, (run_id, user_id))
-        except mysql.connector.ProgrammingError as error:
-            if error.errno != 1146:
-                raise
-            return None
-        row = cursor.fetchone()
+            row = cursor.fetchone()
     if row is None:
         return None
     return {
@@ -398,4 +428,6 @@ def user_preference(run_id, user_id):
         "average_rating": row["average_rating"],
         "genres": json.loads(row["top_genres"]),
         "movies": json.loads(row["top_movies"]),
+        # 按类型统计的完整分布，前端据此判断某条推荐与该用户历史的重合度。
+        "genre_stats": json.loads(row["genre_stats"]) if row.get("genre_stats") else {},
     }

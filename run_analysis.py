@@ -227,15 +227,22 @@ def build_profiles(reference):
         genres = user_genres.get(user_id, Counter())
         # 最高分并列时优先评分次数多的电影，避免把冷门一两票的片子当成代表作品。
         best = sorted(ratings, key=lambda item: (-item[0], -movie_counts[item[1]], item[1]))[:3]
+        ranked_genres = sorted(genres.items(), key=lambda item: (-item[1], item[0]))
         user_rows.append({
             "userId": user_id,
             "rating_count": len(ratings),
             "average_rating": round(sum(rating for rating, _ in ratings) / len(ratings), 3),
+            # 前三个给推荐页的类型胶囊，完整分布用来判断某条推荐与该用户的历史重合度。
             "genres": [
                 {"genre": genre, "count": count,
                  "average_rating": round(user_genre_sum[user_id][genre] / count, 3)}
-                for genre, count in sorted(genres.items(), key=lambda item: (-item[1], item[0]))[:3]
+                for genre, count in ranked_genres[:3]
             ],
+            "genre_stats": {
+                genre: {"count": count,
+                        "average_rating": round(user_genre_sum[user_id][genre] / count, 3)}
+                for genre, count in ranked_genres
+            },
             "movies": [
                 {"movieId": movie_id, "title": movies.get(movie_id, {}).get("title", ""),
                  "title_zh": titles_zh.get(movie_id), "rating": rating,
