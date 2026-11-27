@@ -63,7 +63,31 @@ def _import_catalog(cursor, run_id, rows):
     )
 
 
-def import_ranking(manifest, rows, metrics=None):
+def _import_profiles(cursor, run_id, profiles):
+    """写入电影画像与用户偏好。两类数据都由参考 CSV 汇总而来，按批次整体替换。"""
+    movies = profiles.get("movies") or []
+    users = profiles.get("users") or []
+    cursor.execute("DELETE FROM movie_profiles WHERE run_id = %s", (run_id,))
+    cursor.execute("DELETE FROM user_profiles WHERE run_id = %s", (run_id,))
+    if movies:
+        cursor.executemany(
+            "INSERT INTO movie_profiles (run_id, movie_id, distribution, tags) VALUES (%s, %s, %s, %s)",
+            [(run_id, row["movieId"], json.dumps(row["distribution"]), json.dumps(row["tags"], ensure_ascii=False))
+             for row in movies],
+        )
+    if users:
+        cursor.executemany(
+            """
+            INSERT INTO user_profiles (run_id, user_id, rating_count, average_rating, top_genres, top_movies)
+            VALUES (%s, %s, %s, %s, %s, %s)
+            """,
+            [(run_id, row["userId"], row["rating_count"], row["average_rating"],
+              json.dumps(row["genres"], ensure_ascii=False), json.dumps(row["movies"], ensure_ascii=False))
+             for row in users],
+        )
+
+
+def import_ranking(manifest, rows, metrics=None, profiles=None):
     with connect() as db, db.cursor() as cursor:
         cursor.execute("""
             CREATE TABLE IF NOT EXISTS job_runs (
@@ -124,6 +148,30 @@ def import_ranking(manifest, rows, metrics=None):
                 FOREIGN KEY (run_id) REFERENCES job_runs(run_id)
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
         """)
+        # 单片评分分布与常见标签：详情抽屉按 movie_id 取一行，避免每次请求都去扫原始 CSV。
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS movie_profiles (
+                run_id VARCHAR(64) NOT NULL,
+                movie_id INT NOT NULL,
+                distribution JSON NOT NULL,
+                tags JSON NOT NULL,
+                PRIMARY KEY (run_id, movie_id),
+                FOREIGN KEY (run_id) REFERENCES job_runs(run_id)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+        """)
+        # 用户偏好：最常看的类型与历史高分电影，推荐页用它与 Top 5 对照。
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS user_profiles (
+                run_id VARCHAR(64) NOT NULL,
+                user_id INT NOT NULL,
+                rating_count INT UNSIGNED NOT NULL,
+                average_rating DOUBLE NOT NULL,
+                top_genres JSON NOT NULL,
+                top_movies JSON NOT NULL,
+                PRIMARY KEY (run_id, user_id),
+                FOREIGN KEY (run_id) REFERENCES job_runs(run_id)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+        """)
         # 表结构先准备好，再在一次事务中写入批次、榜单、片名和指标。
         try:
             cursor.execute(
@@ -146,6 +194,12 @@ def import_ranking(manifest, rows, metrics=None):
                 cursor.execute("SELECT 1 FROM movie_catalog WHERE run_id = %s LIMIT 1", (manifest["run_id"],))
                 if cursor.fetchone() is None:
                     _import_catalog(cursor, manifest["run_id"], metrics["catalog"])
+                    db.commit()
+            # 画像表同样是后加的：重复导入时若为空则补写，历史批次不用重跑 Spark。
+            if profiles and profiles.get("movies"):
+                cursor.execute("SELECT 1 FROM movie_profiles WHERE run_id = %s LIMIT 1", (manifest["run_id"],))
+                if cursor.fetchone() is None:
+                    _import_profiles(cursor, manifest["run_id"], profiles)
                     db.commit()
             return False
 
@@ -170,6 +224,8 @@ def import_ranking(manifest, rows, metrics=None):
             )
             if metrics.get("catalog"):
                 _import_catalog(cursor, manifest["run_id"], metrics["catalog"])
+        if profiles:
+            _import_profiles(cursor, manifest["run_id"], profiles)
         db.commit()
         return True
 
@@ -245,7 +301,7 @@ def has_catalog(run_id):
         return False
 
 
-def catalog_page(run_id, query="", page=1, page_size=20):
+def catalog_page(run_id, query="", page=1, page_size=20, genre=""):
     """按批次检索电影目录。该批次没有目录表数据时返回 None，由调用方退回 JSON 指标。"""
     if not has_catalog(run_id):
         return None
@@ -255,6 +311,10 @@ def catalog_page(run_id, query="", page=1, page_size=20):
         # LOCATE 避免 LIKE 通配符转义问题；9,742 行的全表扫描远快于反序列化整份 JSON。
         where += " AND (LOCATE(%s, LOWER(title)) > 0 OR LOCATE(%s, LOWER(COALESCE(title_zh, ''))) > 0)"
         params.extend([query, query])
+    if genre:
+        # genres 以竖线分隔，换成逗号后用 FIND_IN_SET 精确匹配，不受通配符影响。
+        where += " AND FIND_IN_SET(%s, REPLACE(genres, '|', ',')) > 0"
+        params.append(genre)
     with connect() as db, db.cursor(dictionary=True) as cursor:
         cursor.execute(f"SELECT COUNT(*) AS total FROM movie_catalog {where}", params)
         total = cursor.fetchone()["total"]
@@ -268,11 +328,74 @@ def catalog_page(run_id, query="", page=1, page_size=20):
         """, params + [page_size, (page - 1) * page_size])
         rows = cursor.fetchall()
     return {
-        "run_id": run_id, "total": total, "page": page, "pages": pages,
+        "run_id": run_id, "total": total, "page": page, "pages": pages, "genre": genre,
         "movies": [
             {"movieId": row["movie_id"], "title": row["title"], "title_zh": row["title_zh"],
              "year": row["release_year"], "genres": row["genres"],
              "rating_count": row["rating_count"], "average_rating": row["average_rating"]}
             for row in rows
         ],
+    }
+
+
+def movie_detail(run_id, movie_id):
+    """单片详情：目录表提供基础信息，画像表提供评分分布与常见标签。
+
+    两张表都是后加的，旧库可能还没建；缺表时返回基础信息并把分布与标签留空，
+    页面照常打开，只是少了这两个区块。
+    """
+    with connect() as db, db.cursor(dictionary=True) as cursor:
+        try:
+            cursor.execute("""
+                SELECT movie_id, title, title_zh, release_year, genres, rating_count, average_rating
+                FROM movie_catalog WHERE run_id = %s AND movie_id = %s
+            """, (run_id, movie_id))
+        except mysql.connector.ProgrammingError as error:
+            if error.errno != 1146:
+                raise
+            return None
+        row = cursor.fetchone()
+        if row is None:
+            return None
+        profile = None
+        try:
+            cursor.execute(
+                "SELECT distribution, tags FROM movie_profiles WHERE run_id = %s AND movie_id = %s",
+                (run_id, movie_id),
+            )
+            profile = cursor.fetchone()
+        except mysql.connector.ProgrammingError as error:
+            if error.errno != 1146:
+                raise
+    return {
+        "movie": {
+            "movieId": row["movie_id"], "title": row["title"], "title_zh": row["title_zh"],
+            "year": row["release_year"], "genres": row["genres"],
+            "rating_count": row["rating_count"], "average_rating": row["average_rating"],
+        },
+        "distribution": json.loads(profile["distribution"]) if profile else [],
+        "tags": json.loads(profile["tags"]) if profile else [],
+    }
+
+
+def user_preference(run_id, user_id):
+    """用户历史偏好：最常看的类型与历史高分电影。没有该用户时返回 None。"""
+    with connect() as db, db.cursor(dictionary=True) as cursor:
+        try:
+            cursor.execute("""
+                SELECT rating_count, average_rating, top_genres, top_movies
+                FROM user_profiles WHERE run_id = %s AND user_id = %s
+            """, (run_id, user_id))
+        except mysql.connector.ProgrammingError as error:
+            if error.errno != 1146:
+                raise
+            return None
+        row = cursor.fetchone()
+    if row is None:
+        return None
+    return {
+        "rating_count": row["rating_count"],
+        "average_rating": row["average_rating"],
+        "genres": json.loads(row["top_genres"]),
+        "movies": json.loads(row["top_movies"]),
     }

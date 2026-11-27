@@ -1,11 +1,12 @@
 import gzip
 import hashlib
 import json
+import re
 
 from flask import Flask, Response, jsonify, render_template, request
 from werkzeug.exceptions import HTTPException
 
-from db import catalog_page, latest_analysis, latest_ranking
+from db import catalog_page, latest_analysis, latest_ranking, movie_detail, user_preference
 
 
 app = Flask(__name__)
@@ -139,12 +140,17 @@ def catalog():
         return jsonify(error="未找到该分析批次。"), 404
     run_id = snapshot["run_id"]
     query = request.args.get("q", "").strip().casefold()[:100]
+    # 类型来自 MovieLens 的英文代号（如 Sci-Fi、Film-Noir）；其余字符一律丢弃，
+    # 避免把通配符或引号带进 SQL。
+    genre = request.args.get("genre", "").strip()[:32]
+    if genre and not re.fullmatch(r"[A-Za-z][A-Za-z0-9 -]{0,31}", genre):
+        genre = ""
     page_size = request.args.get("page_size", 20, type=int)
     if page_size not in (10, 20, 50, 100):
         page_size = 20
     page = request.args.get("page", 1, type=int) or 1
     # 正常路径由 MySQL 完成过滤与分页；只有目录表还没有数据的早期批次才退回 JSON 指标。
-    paged = catalog_page(run_id, query, page, page_size)
+    paged = catalog_page(run_id, query, page, page_size, genre)
     if paged is not None:
         return json_payload(paged)
     movies = latest_analysis(run_id, ("catalog",))["metrics"].get("catalog")
@@ -153,8 +159,43 @@ def catalog():
     if query:
         movies = [row for row in movies
                   if query in row["title"].casefold() or query in (row.get("title_zh") or "").casefold()]
+    if genre:
+        movies = [row for row in movies if genre in (row.get("genres") or "").split("|")]
     pages = max(1, (len(movies) + page_size - 1) // page_size)
     page = min(pages, max(1, page))
     start = (page - 1) * page_size
-    return json_payload(dict(run_id=run_id, total=len(movies), page=page, pages=pages,
+    return json_payload(dict(run_id=run_id, total=len(movies), page=page, pages=pages, genre=genre,
                              movies=movies[start:start + page_size]))
+
+
+def resolve_run_id():
+    """确认批次存在后再返回；未指定批次时取最新的完整批次。"""
+    return latest_analysis(request.args.get("run"), ("overview",))["run_id"]
+
+
+@app.get("/api/movies/<int:movie_id>")
+def movie(movie_id):
+    """单片详情：基础信息 + 0.5～5.0 的评分分布 + 常见标签，供详情抽屉使用。"""
+    run_id = resolve_run_id()
+    if not run_id:
+        return jsonify(error="未找到该分析批次。"), 404
+    detail = movie_detail(run_id, movie_id)
+    if detail is None:
+        return jsonify(error="未找到这部电影，它可能不在当前批次的目录中。"), 404
+    return json_payload(dict(run_id=run_id, **detail))
+
+
+@app.get("/api/users/<user_id>/preferences")
+def preferences(user_id):
+    """用户历史偏好：最常看的类型与历史高分电影，用来和 Top 5 推荐对照。"""
+    user_id = user_id.lstrip("0")
+    if not (user_id.isascii() and user_id.isdecimal() and len(user_id) <= 10):
+        return jsonify(error="请输入有效的正整数用户编号。"), 400
+    user_id = int(user_id)
+    run_id = resolve_run_id()
+    if not run_id:
+        return jsonify(error="未找到该分析批次。"), 404
+    profile = user_preference(run_id, user_id)
+    if profile is None:
+        return jsonify(error="此批次没有该用户的评分记录。"), 404
+    return json_payload(dict(run_id=run_id, user_id=user_id, **profile))

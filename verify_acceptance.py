@@ -20,7 +20,8 @@ def check(condition, description):
 def table_counts():
     with connect() as db, db.cursor() as cursor:
         counts = {}
-        for table in ("job_runs", "popular_movies", "movie_titles", "analysis_results", "movie_catalog"):
+        for table in ("job_runs", "popular_movies", "movie_titles", "analysis_results", "movie_catalog",
+                      "movie_profiles", "user_profiles"):
             cursor.execute(f"SELECT COUNT(*) FROM {table}")
             counts[table] = cursor.fetchone()[0]
     return counts
@@ -74,7 +75,40 @@ def verify_routes(run_id):
           "Catalog table holds the full movie directory")
     check(catalog(page=1, page_size=100)["pages"] == (metrics["overview"]["movies"] + 99) // 100,
           "Catalog paginates through SQL with the requested page size")
-    for route in ("/api/analysis", "/api/catalog", "/api/recommendations/89"):
+    # 单片详情：分布必须覆盖 0.5～5.0 十档，且各档人数之和等于该片的评分次数。
+    detail = client.get("/api/movies/356", query_string={"run": run_id})
+    body = detail.get_json()
+    check(detail.status_code == 200 and [row[0] for row in body["distribution"]] == [0.5 * step for step in range(1, 11)]
+          and sum(row[1] for row in body["distribution"]) == body["movie"]["rating_count"],
+          "Movie detail distribution covers ten buckets and sums to its rating count")
+    counts_by_tag = [row["count"] for row in body["tags"]]
+    check(counts_by_tag == sorted(counts_by_tag, reverse=True), "Movie tags are ordered by count")
+    check(client.get("/api/movies/999999", query_string={"run": run_id}).status_code == 404,
+          "Unknown movie returns a JSON 404")
+
+    # 用户偏好：最多三个类型、三部电影，数量与顺序都要和该用户自己的评分记录对得上。
+    behaviour = {row["userId"]: row for row in metrics["user_behavior"]}
+    prefs = client.get("/api/users/89/preferences", query_string={"run": run_id}).get_json()
+    check(prefs["rating_count"] == behaviour[89]["rating_count"]
+          and 0 < len(prefs["genres"]) <= 3 and 0 < len(prefs["movies"]) <= 3,
+          "User preference matches the user's own rating count")
+    check([row["count"] for row in prefs["genres"]] == sorted((row["count"] for row in prefs["genres"]), reverse=True)
+          and [row["rating"] for row in prefs["movies"]] == sorted((row["rating"] for row in prefs["movies"]), reverse=True),
+          "User preference is sorted by frequency and rating")
+    check(client.get("/api/users/9999/preferences", query_string={"run": run_id}).status_code == 404,
+          "Unknown user preference returns a JSON 404")
+
+    # 类型筛选：命中的每一条都必须含该类型，非法类型退回全部而不是报错。
+    documentary = catalog(genre="Documentary", page_size=100)
+    check(documentary["total"] > 0
+          and all("Documentary" in row["genres"].split("|") for row in documentary["movies"]),
+          "Catalog filters every returned movie by genre")
+    total = catalog()["total"]
+    check(documentary["total"] < total and catalog(genre="<script>")["total"] == total,
+          "Genre filter narrows the catalog and invalid genres are ignored")
+    check(counts["user_profiles"] == metrics["overview"]["users"], "User profiles cover every rated user")
+
+    for route in ("/api/analysis", "/api/catalog", "/api/recommendations/89", "/api/movies/1", "/api/users/89/preferences"):
         response = client.get(route, query_string={"run": "acceptance-missing-run"})
         check(response.status_code == 404 and "批次" in response.get_json()["error"],
               f"{route} returns a JSON 404 for an unknown batch")

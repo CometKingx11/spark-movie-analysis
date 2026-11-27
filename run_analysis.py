@@ -142,18 +142,26 @@ def validate_recommendations(metrics, reference):
     ranking = experiment.get("ranking")
     if ranking is not None:
         methods = ranking["methods"]
+        names = [row["method"] for row in methods]
+        # 早期批次只有三种方法；引入置信度收缩之后才是四种。两种布局都要能回放，
+        # 否则归档批次会因为校验过严而无法重新导入。
+        confidence = "als_confidence" in names
         if (
             ranking["k"] != 5
+            or names != (["popularity", "als", "als_min_ratings", "als_confidence"] if confidence
+                         else ["popularity", "als", "als_min_ratings"])
             or not 0 < ranking["users"] <= len(users)
             or not ranking["users"] <= ranking["targets"] <= counts["test"]
-            or [row["method"] for row in methods] != ["popularity", "als", "als_min_ratings", "als_confidence"]
             or methods[1]["min_rating_count"] != 1
-            or methods[3]["min_rating_count"] != methods[2]["min_rating_count"]
-            or methods[2]["ranking"] != "prediction" or methods[3]["ranking"] != "confidence"
             or methods[0]["eligible_targets"] != methods[1]["eligible_targets"]
             or methods[2]["eligible_targets"] > methods[1]["eligible_targets"]
             # 门槛相同的两个变体必须覆盖同一批高分目标，只有排序方式不同。
-            or methods[3]["eligible_targets"] != methods[2]["eligible_targets"]
+            or (confidence and (
+                methods[3]["min_rating_count"] != methods[2]["min_rating_count"]
+                or methods[2].get("ranking") != "prediction"
+                or methods[3].get("ranking") != "confidence"
+                or methods[3]["eligible_targets"] != methods[2]["eligible_targets"]
+            ))
             or any(
                 not 0 <= row["recall"] <= 1
                 or not 0 <= row["ndcg"] <= 1
@@ -163,6 +171,79 @@ def validate_recommendations(metrics, reference):
             )
         ):
             raise ValueError("Invalid ALS Top 5 ranking metrics.")
+
+
+def build_profiles(reference):
+    """从参考 CSV 汇总单片画像与用户偏好。
+
+    评分分布、单片标签和用户类型偏好都没有出现在 Spark 导出的指标里，但它们决定详情
+    抽屉和推荐页的历史对照。这里一次性汇总成两张小表，接口按主键取一行即可，
+    不必在每次请求时重扫十万条评分。
+    """
+    with (reference / "movies.csv").open(encoding="utf-8-sig", newline="") as source:
+        movies = {int(row["movieId"]): row for row in csv.DictReader(source)}
+    with (reference / "movies_zh.csv").open(encoding="utf-8-sig", newline="") as source:
+        titles_zh = {int(row["movieId"]): row["titleZh"] for row in csv.DictReader(source) if row["titleZh"]}
+
+    buckets = [round(0.5 * step, 1) for step in range(1, 11)]
+    distributions = {}
+    movie_counts = Counter()
+    user_genres = {}
+    user_genre_sum = {}
+    user_ratings = {}
+    with (reference / "ratings.csv").open(encoding="utf-8-sig", newline="") as source:
+        for row in csv.DictReader(source):
+            user_id, movie_id, rating = int(row["userId"]), int(row["movieId"]), float(row["rating"])
+            distributions.setdefault(movie_id, Counter())[rating] += 1
+            movie_counts[movie_id] += 1
+            user_ratings.setdefault(user_id, []).append((rating, movie_id))
+            # 一部电影属于多个类型，每个类型都记一次，用来统计「最常看的类型」。
+            for genre in set((movies.get(movie_id, {}).get("genres") or "").split("|")):
+                if genre:
+                    user_genres.setdefault(user_id, Counter())[genre] += 1
+                    user_genre_sum.setdefault(user_id, Counter())[genre] += rating
+
+    movie_tags = {}
+    with (reference / "tags.csv").open(encoding="utf-8-sig", newline="") as source:
+        for row in csv.DictReader(source):
+            # 与 Spark 侧一致：小写并压缩空白，避免同一标签因大小写被拆成两项。
+            tag = " ".join(row["tag"].lower().split())
+            if tag:
+                movie_tags.setdefault(int(row["movieId"]), Counter())[tag] += 1
+
+    movie_rows = []
+    for movie_id in sorted(set(distributions) | set(movie_tags)):
+        counts = distributions.get(movie_id, Counter())
+        ranked_tags = sorted(movie_tags.get(movie_id, Counter()).items(), key=lambda item: (-item[1], item[0]))
+        movie_rows.append({
+            "movieId": movie_id,
+            "distribution": [[bucket, counts.get(bucket, 0)] for bucket in buckets],
+            "tags": [{"tag": tag, "count": count} for tag, count in ranked_tags[:8]],
+        })
+
+    user_rows = []
+    for user_id in sorted(user_ratings):
+        ratings = user_ratings[user_id]
+        genres = user_genres.get(user_id, Counter())
+        # 最高分并列时优先评分次数多的电影，避免把冷门一两票的片子当成代表作品。
+        best = sorted(ratings, key=lambda item: (-item[0], -movie_counts[item[1]], item[1]))[:3]
+        user_rows.append({
+            "userId": user_id,
+            "rating_count": len(ratings),
+            "average_rating": round(sum(rating for rating, _ in ratings) / len(ratings), 3),
+            "genres": [
+                {"genre": genre, "count": count,
+                 "average_rating": round(user_genre_sum[user_id][genre] / count, 3)}
+                for genre, count in sorted(genres.items(), key=lambda item: (-item[1], item[0]))[:3]
+            ],
+            "movies": [
+                {"movieId": movie_id, "title": movies.get(movie_id, {}).get("title", ""),
+                 "title_zh": titles_zh.get(movie_id), "rating": rating,
+                 "rating_count": movie_counts[movie_id]}
+                for rating, movie_id in best
+            ],
+        })
+    return {"movies": movie_rows, "users": user_rows}
 
 
 def main():
@@ -203,7 +284,7 @@ def main():
     (artifacts / "verified_manifest.json").write_text(
         json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8",
     )
-    imported = import_ranking(manifest, ranking, metrics)
+    imported = import_ranking(manifest, ranking, metrics, build_profiles(reference))
     print(f"{'Imported' if imported else 'Already imported'} {run_id} ({manifest['application_id']}). Verified {len(metrics)} datasets.")
 
 
