@@ -146,9 +146,14 @@ def validate_recommendations(metrics, reference):
             ranking["k"] != 5
             or not 0 < ranking["users"] <= len(users)
             or not ranking["users"] <= ranking["targets"] <= counts["test"]
-            or [row["method"] for row in methods] != ["popularity", "als", "als_min_ratings"]
+            or [row["method"] for row in methods] != ["popularity", "als", "als_min_ratings", "als_confidence"]
+            or methods[1]["min_rating_count"] != 1
+            or methods[3]["min_rating_count"] != methods[2]["min_rating_count"]
+            or methods[2]["ranking"] != "prediction" or methods[3]["ranking"] != "confidence"
             or methods[0]["eligible_targets"] != methods[1]["eligible_targets"]
             or methods[2]["eligible_targets"] > methods[1]["eligible_targets"]
+            # 门槛相同的两个变体必须覆盖同一批高分目标，只有排序方式不同。
+            or methods[3]["eligible_targets"] != methods[2]["eligible_targets"]
             or any(
                 not 0 <= row["recall"] <= 1
                 or not 0 <= row["ndcg"] <= 1

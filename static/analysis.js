@@ -292,9 +292,10 @@ async function loadRecommendations(userId) {
     if (request !== recommendRequest) return;
     status.textContent = "用户 " + result.user_id + " 的 " + result.movies.length + " 条推荐";
     const genreLabels = new Map(metrics.genres.map((row) => [row.genre, row.label]));
-    showTable("recommend-table", ["名次", "电影", "类型", "历史评分数", "ALS 排序分"], result.movies.map((row) => [
+    // 名次按收缩后的分数排定，表格也显示同一个分数；旧批次没有 score 字段时退回原始预测分。
+    showTable("recommend-table", ["名次", "电影", "类型", "历史评分数", "排序分"], result.movies.map((row) => [
       row.rank, movieName(row), row.genres?.split("|").map((genre) => genreLabels.get(genre) || genre).join("、"),
-      row.rating_count, number(row.prediction, 3),
+      row.rating_count, number(row.score ?? row.prediction, 3),
     ]));
   } catch (error) {
     if (request === recommendRequest) byId("recommend-status").textContent = error.message;
@@ -315,8 +316,9 @@ function renderRecommendations() {
   const experiment = metrics.als;
   // 候选门槛随批次走：早期批次的展示候选没有门槛，提示文字保持原样。
   if (experiment.display_min_rating_count) {
-    byId("recommend-hint").textContent = "ALS 排序分用于比较候选电影，可超过 5。历史评分数表示该电影在"
-      + "数据集中收到的评分条数；候选只包含评分次数不少于 " + experiment.display_min_rating_count + " 的电影。";
+    byId("recommend-hint").textContent = "表中排序分为 ALS 预测分按评分次数收缩后的结果，因此可以超过 5。"
+      + "历史评分数表示该电影在数据集中收到的评分条数；候选只包含评分次数不少于 "
+      + experiment.display_min_rating_count + " 的电影，收缩强度 m=" + experiment.confidence_m + "。";
   }
   byId("als-note").textContent = "选定 rank=" + experiment.selected_rank + "，regParam=" + experiment.selected_reg_param
     + "。测试集预测覆盖率 " + percent(experiment.test.coverage)
@@ -337,7 +339,8 @@ function renderRecommendations() {
   rankingNote.textContent = "纳入 " + ranking.users + " 名测试集至少有一部 "
     + ranking.relevance_threshold + " 分及以上电影的用户。各方法只使用训练与验证数据生成候选，"
     + "使用同一组测试高分电影计算召回率和考虑命中位置的 NDCG。";
-  const labels = {popularity: "热门电影", als: "ALS", als_min_ratings: "ALS（至少 " + ranking.low_support_threshold + " 条评分）"};
+  const labels = {popularity: "热门电影", als: "ALS", als_min_ratings: "ALS（至少 " + ranking.low_support_threshold + " 条评分）",
+    als_confidence: "ALS（置信度收缩，m=" + (ranking.confidence_m ?? "—") + "）"};
   showTable("als-ranking", ["方法", "Recall@5", "NDCG@5", "候选可覆盖的高分电影", "低样本推荐占比"],
     ranking.methods.map((row) => [labels[row.method], percent(row.recall), number(row.ndcg, 4),
       row.eligible_targets + " / " + ranking.targets, percent(row.recommended ? row.low_support / row.recommended : 0)]));

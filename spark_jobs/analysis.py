@@ -142,7 +142,7 @@ def main():
             tags.unpersist()
             history, model, metrics["als"] = evaluate_models(ratings)
             metrics["recommendations"] = {}
-            for row in recommend_movies(model, history, catalog):
+            for row in recommend_movies(model, history, catalog, metrics["als"]["global_mean"]):
                 metrics["recommendations"].setdefault(str(row.pop("userId")), []).append(row)
             history.unpersist()
             metrics["catalog"] = records(catalog.select(
