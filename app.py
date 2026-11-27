@@ -3,6 +3,7 @@ import hashlib
 import json
 
 from flask import Flask, Response, jsonify, render_template, request
+from werkzeug.exceptions import HTTPException
 
 from db import catalog_page, latest_analysis, latest_ranking
 
@@ -56,6 +57,20 @@ def compress_and_revalidate(response):
         response.headers["Content-Encoding"] = "gzip"
         response.headers["Content-Length"] = str(len(compressed))
     return response
+
+
+API_ERROR_MESSAGES = {400: "请求参数有误。", 404: "未找到该接口。", 405: "不支持该请求方法。"}
+
+
+@app.errorhandler(HTTPException)
+def api_error(error):
+    """接口一律返回 JSON 错误，前端不必再靠 content-type 猜 HTML 错误页。"""
+    if not request.path.startswith("/api/"):
+        return error
+    message = API_ERROR_MESSAGES.get(error.code)
+    if message is None:
+        message = "服务器内部错误，请稍后重试。" if error.code >= 500 else error.description
+    return jsonify(error=message), error.code
 
 
 @app.get("/")
