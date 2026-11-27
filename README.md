@@ -12,13 +12,17 @@
 
 ## 在 Windows 运行
 
-已导入完整批次时，在项目目录执行以下命令，然后访问 `http://127.0.0.1:5000/`。
+批次结果已经导入 MySQL 时，只需要本机 MySQL 在运行。**虚拟机和 HDFS/YARN 都不用启动**：五个视图和四个接口只读 MySQL，关掉虚拟机后功能完全不变。在项目目录执行：
 
 ```powershell
 .\.venv\Scripts\python.exe -m flask --app app run --port 5000
 ```
 
-新环境需要 Python 3.12、可访问的本机 MySQL、到 `node01` 的 SSH 登录权限，以及运行中的 HDFS/YARN。使用 `.env.example` 创建 `.env`，填写本机 MySQL 连接信息、SSH 入口和 Windows 参考 CSV 路径。默认库名为 `spark_movie_cxy`，也可通过 `MYSQL_DATABASE` 指定独立的库名。先在 MySQL 中建库，导入脚本会创建结果表。
+然后访问 `http://127.0.0.1:5000/`。
+
+只有“提交新批次”需要集群（SSH 登录 `node01` 加运行中的 HDFS/YARN）；`--import-run` 重新导入已有批次、`verify_acceptance.py` 验收都只读本地 `artifacts/` 和参考 CSV，同样不需要虚拟机。
+
+从零部署才需要 Python 3.12 和本机 MySQL。使用 `.env.example` 创建 `.env`，填写本机 MySQL 连接信息、SSH 入口和 Windows 参考 CSV 路径。默认库名为 `spark_movie_cxy`，也可通过 `MYSQL_DATABASE` 指定独立的库名。先在 MySQL 中建库，导入脚本会创建结果表。
 
 ```sql
 CREATE DATABASE spark_movie_cxy CHARACTER SET utf8mb4;
