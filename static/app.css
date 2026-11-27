@@ -36,6 +36,8 @@
   --radius-sm: 8px;
   --shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
   --shadow-hover: 0 6px 20px rgba(15, 23, 42, 0.08);
+  --drawer-shadow: -12px 0 32px rgba(15, 23, 42, 0.16);
+  --scrim: rgba(15, 23, 42, 0.38);
   --shell: 1360px;
   --nav-h: 64px;
 }
@@ -74,6 +76,8 @@ html[data-theme="dark"] {
   --rank3-fg: #fb923c;
   --shadow: 0 1px 3px rgba(0, 0, 0, 0.45);
   --shadow-hover: 0 8px 24px rgba(0, 0, 0, 0.55);
+  --drawer-shadow: -12px 0 40px rgba(0, 0, 0, 0.6);
+  --scrim: rgba(2, 6, 23, 0.62);
 }
 
 * { box-sizing: border-box; }
@@ -434,11 +438,29 @@ td:nth-child(n + 3) { font-variant-numeric: tabular-nums; }
   border-radius: 999px;
   background: var(--surface-muted);
   color: var(--pill-fg);
+  font: inherit;
   font-size: 11.5px;
   line-height: 1.7;
   white-space: nowrap;
 }
 .pill-row { display: flex; flex-wrap: wrap; }
+/* 类型胶囊可点击：跳转到电影目录并按该类型筛选。 */
+.pill-btn { cursor: pointer; transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease; }
+.pill-btn:hover { border-color: var(--brand); color: var(--brand-ink); background: var(--brand-soft); }
+
+/* 片名做成按钮，点击打开详情抽屉。 */
+.movie-link {
+  appearance: none;
+  padding: 0;
+  border: 0;
+  border-bottom: 1px solid transparent;
+  background: none;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.movie-link:hover { color: var(--brand-ink); border-bottom-color: var(--brand); }
 
 /* 徽章 */
 .badge {
@@ -761,3 +783,139 @@ details.card code { overflow-wrap: anywhere; }
 
 .rec-score { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }
 .rec-score-label { font-size: 10.5px; color: var(--muted); letter-spacing: 0.02em; }
+
+
+/* ---------- 历史偏好对照 ---------- */
+
+.pref-panel {
+  margin: 10px 0 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface-muted);
+}
+.pref-head {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.pref-title { font-size: 12.5px; font-weight: 700; color: var(--ink); }
+.pref-head .hint { font-size: 12px; }
+.pref-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.45fr);
+  gap: 16px;
+}
+.pref-label {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.pref-movies { display: flex; flex-wrap: wrap; gap: 8px; }
+.pref-movie {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 7px;
+  padding: 3px 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--body);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease;
+}
+.pref-movie:hover { border-color: var(--brand); color: var(--brand-ink); }
+.pref-movie strong { color: var(--accent-ink); font-variant-numeric: tabular-nums; }
+
+/* ---------- 电影详情抽屉 ---------- */
+
+.drawer { position: fixed; inset: 0; z-index: 60; visibility: hidden; }
+.drawer.open { visibility: visible; }
+
+.drawer-scrim {
+  position: absolute;
+  inset: 0;
+  background: var(--scrim);
+  opacity: 0;
+  transition: opacity 0.2s ease;
+}
+.drawer.open .drawer-scrim { opacity: 1; }
+
+.drawer-panel {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: min(420px, 92vw);
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  border-left: 1px solid var(--line);
+  box-shadow: var(--drawer-shadow);
+  transform: translateX(100%);
+  transition: transform 0.24s ease;
+}
+.drawer.open .drawer-panel { transform: none; }
+
+body.drawer-open { overflow: hidden; }
+
+.drawer-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 18px 20px 14px;
+  border-bottom: 1px solid var(--line);
+}
+.drawer-heading h2 { font-size: 16px; }
+.drawer-heading .hint { margin-top: 4px; }
+.drawer-close {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--body);
+  cursor: pointer;
+}
+.drawer-close:hover { border-color: var(--brand); color: var(--brand-ink); background: var(--brand-soft); }
+.drawer-close svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
+
+.drawer-body { flex: 1; overflow-y: auto; padding: 16px 20px 24px; }
+.drawer-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 14px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.drawer-section { margin-top: 18px; }
+.drawer-section h3 {
+  margin: 0 0 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.drawer-empty { font-size: 12.5px; color: var(--muted); }
+
+#catalog-genre { padding: 8px 26px 8px 11px; cursor: pointer; }
+
+@media (max-width: 720px) {
+  .pref-grid { grid-template-columns: minmax(0, 1fr); }
+  .drawer-panel { width: 100%; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .drawer-panel, .drawer-scrim { transition: none; }
+}

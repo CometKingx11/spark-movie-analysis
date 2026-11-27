@@ -227,6 +227,7 @@
       </div>
       <p id="recommend-hint" class="hint">ALS 排序分用于比较候选电影，可超过 5。历史评分数表示该电影在数据集中收到的评分条数。</p>
       <p id="recommend-status" role="status" class="hint"></p>
+      <div id="preference-panel" class="pref-panel" hidden></div>
       <div id="recommend-cards" class="rec-grid" role="region" aria-label="推荐电影明细"></div>
     </section>
 
@@ -265,6 +266,9 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m16.5 16.5 4 4"/></svg>
           <input id="catalog-search" type="search" maxlength="100" placeholder="搜索中文名或原名，例如 阿甘正传" aria-label="片名">
         </div>
+        <select id="catalog-genre" aria-label="按类型筛选">
+          <option value="">全部类型</option>
+        </select>
         <button type="submit" class="btn">搜索</button>
         <span id="catalog-status" class="status-text" role="status"></span>
       </form>
@@ -302,5 +306,22 @@
     <span>运行批次 <code>{{ analysis.run_id }}</code></span>
     <span>YARN 应用 <code>{{ analysis.application_id }}</code></span>
   </footer>
+
+  <!-- 电影详情抽屉：点击榜单或目录里的片名后从右侧滑出，内容由 /api/movies/<id> 异步填充。 -->
+  <div class="drawer" id="movie-drawer" aria-hidden="true">
+    <div class="drawer-scrim" data-drawer-close></div>
+    <aside class="drawer-panel" role="dialog" aria-modal="true" aria-labelledby="drawer-title">
+      <header class="drawer-head">
+        <div class="drawer-heading">
+          <h2 id="drawer-title">电影详情</h2>
+          <p id="drawer-subtitle" class="hint"></p>
+        </div>
+        <button type="button" class="drawer-close" data-drawer-close aria-label="关闭详情">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4.5 4.5 7 7M11.5 4.5l-7 7"/></svg>
+        </button>
+      </header>
+      <div class="drawer-body" id="drawer-body"></div>
+    </aside>
+  </div>
 </main>
 {% endblock %}

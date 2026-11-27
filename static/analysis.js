@@ -13,8 +13,11 @@ const specs = new Map();
 let metrics;
 let catalogPage = 1;
 let catalogQuery = "";
+let catalogGenre = "";
 let catalogRequest = 0;
 let recommendRequest = 0;
+let drawerRequest = 0;
+let drawerTrigger = null;
 
 // 图表配色不写死：配置里用 $token 占位，绘制时按当前主题求值。
 // 这样切换深浅色只需用同一份配置重绘，不用重跑渲染函数、也不会重复绑定事件。
@@ -116,7 +119,12 @@ function scoreNode(value, digits = 2, high = false) {
 function genrePills(genres, labels) {
   const wrap = node("div", "pill-row");
   for (const genre of (genres || "").split("|").filter(Boolean)) {
-    wrap.append(node("span", "pill", labels.get(genre) || genre));
+    // 点击类型胶囊跳到电影目录并按该类型筛选，由文档级委托统一处理。
+    const pill = node("button", "pill pill-btn", labels.get(genre) || genre);
+    pill.type = "button";
+    pill.dataset.genre = genre;
+    pill.title = "在电影目录中查看该类型";
+    wrap.append(pill);
   }
   return wrap;
 }
@@ -204,8 +212,12 @@ function markCurrent(row, label = "当前采用") {
 }
 
 function movieName(movie) {
-  const name = document.createElement("span");
-  name.textContent = title(movie);
+  // 片名是详情抽屉的入口；用按钮而不是 a，避免改动现有 hash 路由。
+  const name = node("button", "movie-link");
+  name.type = "button";
+  if (movie.movieId != null) name.dataset.movieId = String(movie.movieId);
+  name.title = "查看电影详情";
+  name.append(document.createTextNode(title(movie)));
   if (movie.title_zh && movie.title !== movie.title_zh) {
     name.append(node("small", "original-title", movie.title));
   }
@@ -531,6 +543,61 @@ function renderUsers() {
       number(row.average_rating, 2), number(row.average_variance, 3)]));
 }
 
+// 历史偏好对照：把「他常看什么、给什么打过高分」放在推荐结果正上方。
+function renderPreference(profile, labels) {
+  const panel = byId("preference-panel");
+  if (!panel) return;
+  if (!profile) {
+    panel.hidden = true;
+    panel.replaceChildren();
+    return;
+  }
+  const head = node("div", "pref-head");
+  head.append(node("span", "pref-title", "历史偏好参考"));
+  head.append(node("span", "hint", "该用户共 " + profile.rating_count.toLocaleString()
+    + " 条评分，平均 " + number(profile.average_rating, 2) + " 分；以下类型与电影均来自他自己的评分记录。"));
+
+  const grid = node("div", "pref-grid");
+
+  const genreBlock = node("div", "pref-block");
+  genreBlock.append(node("span", "pref-label", "最常看的类型"));
+  if (profile.genres.length) {
+    const pills = node("div", "pill-row");
+    for (const row of profile.genres) {
+      const pill = node("button", "pill pill-btn", (labels.get(row.genre) || row.genre) + " · " + row.count);
+      pill.type = "button";
+      pill.dataset.genre = row.genre;
+      pill.title = "在电影目录中查看该类型";
+      pills.append(pill);
+    }
+    genreBlock.append(pills);
+  } else {
+    genreBlock.append(node("p", "hint", "暂无类型记录。"));
+  }
+
+  const movieBlock = node("div", "pref-block");
+  movieBlock.append(node("span", "pref-label", "打过最高分的电影"));
+  if (profile.movies.length) {
+    const list = node("div", "pref-movies");
+    for (const row of profile.movies) {
+      const item = node("button", "pref-movie");
+      item.type = "button";
+      item.dataset.movieId = String(row.movieId);
+      item.title = "查看电影详情";
+      item.append(document.createTextNode(row.title_zh || row.title));
+      item.append(node("strong", "", number(row.rating, 1)));
+      list.append(item);
+    }
+    movieBlock.append(list);
+  } else {
+    movieBlock.append(node("p", "hint", "暂无评分记录。"));
+  }
+
+  grid.append(genreBlock, movieBlock);
+  panel.replaceChildren(head, grid);
+  panel.hidden = false;
+}
+
 function renderRecommendationCards(movies, labels) {
   const wrap = byId("recommend-cards");
   wrap.replaceChildren(...movies.map((row) => {
@@ -564,17 +631,26 @@ async function loadRecommendations(userId) {
   userId = userId.trim().replace(/^0+/, "");
   if (!/^[1-9][0-9]{0,9}$/.test(userId)) {
     status.textContent = "请输入有效的正整数用户编号。";
+    renderPreference(null, new Map());
     return;
   }
   status.textContent = "正在读取推荐…";
   try {
-    const result = await api("/api/recommendations/" + userId);
+    // 偏好对照是附加信息：接口失败时只隐藏这一栏，不影响推荐结果本身。
+    const [result, profile] = await Promise.all([
+      api("/api/recommendations/" + userId),
+      api("/api/users/" + userId + "/preferences").catch(() => null),
+    ]);
     if (request !== recommendRequest) return;
     status.textContent = "用户 " + result.user_id + " 的 " + result.movies.length + " 条推荐";
     const genreLabels = new Map(metrics.genres.map((row) => [row.genre, row.label]));
     renderRecommendationCards(result.movies, genreLabels);
+    renderPreference(profile, genreLabels);
   } catch (error) {
-    if (request === recommendRequest) byId("recommend-status").textContent = error.message;
+    if (request === recommendRequest) {
+      byId("recommend-status").textContent = error.message;
+      renderPreference(null, new Map());
+    }
   }
 }
 
@@ -638,6 +714,117 @@ function renderRecommendations() {
     (row, values, index) => { if (ranking.methods[index].method === currentMethod) markCurrent(row); });
 }
 
+/* ---------- 电影详情抽屉 ---------- */
+
+function disposeChart(id) {
+  // 抽屉每次打开都重建内容，先释放上一份实例，避免图表挂在已移除的节点上。
+  const chart = charts.get(id);
+  if (chart) {
+    chart.dispose();
+    charts.delete(id);
+  }
+  specs.delete(id);
+}
+
+function closeDrawer() {
+  const drawer = byId("movie-drawer");
+  if (!drawer || !drawer.classList.contains("open")) return;
+  drawer.classList.remove("open");
+  drawer.setAttribute("aria-hidden", "true");
+  document.body.classList.remove("drawer-open");
+  if (drawerTrigger && typeof drawerTrigger.focus === "function") drawerTrigger.focus();
+  drawerTrigger = null;
+}
+
+async function openMovie(movieId) {
+  const drawer = byId("movie-drawer");
+  const body = byId("drawer-body");
+  if (!drawer || !body) return;
+  drawerTrigger = document.activeElement;
+  drawer.classList.add("open");
+  drawer.setAttribute("aria-hidden", "false");
+  document.body.classList.add("drawer-open");
+  byId("drawer-title").textContent = "电影详情";
+  byId("drawer-subtitle").textContent = "编号 " + movieId;
+  disposeChart("drawer-chart");
+  body.replaceChildren(node("p", "hint", "正在读取电影详情…"));
+  drawer.querySelector(".drawer-close").focus();
+
+  const request = ++drawerRequest;
+  try {
+    const detail = await api("/api/movies/" + movieId);
+    if (request !== drawerRequest) return;
+    renderMovieDetail(detail);
+  } catch (error) {
+    if (request === drawerRequest) body.replaceChildren(node("p", "drawer-empty", error.message));
+  }
+}
+
+function renderMovieDetail(detail) {
+  const movie = detail.movie;
+  const labels = new Map(metrics.genres.map((row) => [row.genre, row.label]));
+  byId("drawer-title").textContent = title(movie);
+  byId("drawer-subtitle").textContent = movie.title_zh && movie.title !== movie.title_zh ? movie.title : "";
+
+  const meta = node("div", "drawer-meta");
+  meta.append(node("span", "", movie.year ? movie.year + " 年" : "上映年份未知"));
+  meta.append(node("span", "", "·"));
+  meta.append(node("span", "", "评分 " + Number(movie.rating_count || 0).toLocaleString() + " 次"));
+  meta.append(node("span", "", "·"));
+  meta.append(node("span", "", "平均"));
+  meta.append(scoreNode(movie.average_rating, 2, (movie.average_rating || 0) >= 4));
+
+  const distribution = detail.distribution || [];
+  const distributionSection = node("section", "drawer-section");
+  distributionSection.append(node("h3", "", "评分分布"));
+  if (distribution.length) {
+    const box = node("div", "chart");
+    box.id = "drawer-chart";
+    box.style.height = "180px";
+    distributionSection.append(box);
+  } else {
+    distributionSection.append(node("p", "drawer-empty", "暂无评分数据。"));
+  }
+
+  const tagSection = node("section", "drawer-section");
+  tagSection.append(node("h3", "", "用户常见标签"));
+  if (detail.tags && detail.tags.length) {
+    const pills = node("div", "pill-row");
+    for (const row of detail.tags) {
+      pills.append(node("span", "pill", row.count > 1 ? row.tag + " × " + row.count : row.tag));
+    }
+    tagSection.append(pills);
+  } else {
+    tagSection.append(node("p", "drawer-empty", "暂无用户标签"));
+  }
+
+  byId("drawer-body").replaceChildren(meta, genrePills(movie.genres, labels), distributionSection, tagSection);
+  if (distribution.length) {
+    // 等一帧再画，确保抽屉已经完成布局、容器有宽度。
+    requestAnimationFrame(() => drawDistribution(distribution));
+  }
+}
+
+function drawDistribution(rows) {
+  draw("drawer-chart", {
+    grid: { left: 6, right: 12, top: 20, bottom: 4, containLabel: true },
+    xAxis: categoryAxis(rows.map(([rating]) => number(rating, 1))),
+    yAxis: valueAxis({ minInterval: 1 }),
+    tooltip: {
+      formatter: ([point]) => {
+        const row = rows[point.dataIndex];
+        return "<strong>" + number(row[0], 1) + " 分</strong><br>" + row[1].toLocaleString() + " 条评分";
+      },
+    },
+    series: [{
+      type: "bar",
+      data: rows.map(([, count]) => count),
+      barMaxWidth: 24,
+      itemStyle: { borderRadius: [4, 4, 0, 0], color: "$c1" },
+    }],
+  });
+}
+
 function updateCatalogPagination(result) {
   const page = result?.page ?? 1;
   // API 对空结果仍返回 1 页供页码计算，界面显示 0 页并停用导航。
@@ -663,13 +850,17 @@ async function loadCatalog() {
   try {
     const result = await api("/api/catalog", {
       q: catalogQuery, page: catalogPage, page_size: byId("catalog-page-size")?.value ?? 20,
+      genre: catalogGenre,
     });
     if (request !== catalogRequest) return;
     catalogPage = result.page;
-    byId("catalog-status").textContent = result.total ? "共 " + result.total.toLocaleString()
-      + " 部 · 第 " + result.page + " / " + result.pages + " 页" : "没有找到匹配的电影。";
-    updateCatalogPagination(result);
     const labels = new Map(metrics.genres.map((row) => [row.genre, row.label]));
+    const genreName = catalogGenre ? labels.get(catalogGenre) || catalogGenre : "";
+    byId("catalog-status").textContent = result.total
+      ? (genreName ? "类型 " + genreName + " · " : "") + "共 " + result.total.toLocaleString()
+        + " 部 · 第 " + result.page + " / " + result.pages + " 页"
+      : "没有找到匹配的电影。";
+    updateCatalogPagination(result);
     showTable("catalog-table", ["电影", "上映年份", "类型", "评分次数", "平均评分"],
       result.movies.map((row) => [
         movieName(row), row.year ?? "未知", genrePills(row.genres, labels),
@@ -683,7 +874,33 @@ async function loadCatalog() {
   }
 }
 
+// 从任意位置点击类型胶囊：切到电影目录、按该类型筛选并回到第一页。
+function selectGenre(genre) {
+  closeDrawer();
+  catalogGenre = genre || "";
+  const select = byId("catalog-genre");
+  if (select) select.value = catalogGenre;
+  catalogPage = 1;
+  if (rendered.has("catalog")) loadCatalog();
+  if (location.hash !== "#catalog") location.hash = "catalog";
+  window.scrollTo(0, 0);
+}
+
 function renderCatalog() {
+  const genreSelect = byId("catalog-genre");
+  if (genreSelect) {
+    // 选项按电影数量从多到少排列，顺序直接沿用批次里的类型统计。
+    genreSelect.replaceChildren(new Option("全部类型", ""));
+    for (const row of metrics.genres) {
+      genreSelect.add(new Option(row.label + "（" + row.movie_count.toLocaleString() + "）", row.genre));
+    }
+    genreSelect.value = catalogGenre;
+    genreSelect.addEventListener("change", () => {
+      catalogGenre = genreSelect.value;
+      catalogPage = 1;
+      loadCatalog();
+    });
+  }
   byId("catalog-form").addEventListener("submit", (event) => {
     event.preventDefault();
     catalogQuery = byId("catalog-search").value.trim();
@@ -743,7 +960,10 @@ function resizeCharts() {
 
 // 深浅色切换：用保存的配置按新主题重绘，坐标轴、网格、图例与浮层一起更新。
 function repaintCharts() {
-  for (const [id, spec] of specs) draw(id, spec);
+  for (const [id, spec] of specs) {
+    // 抽屉关闭后容器可能已被移除，跳过即可，下次打开会重建。
+    if (byId(id)) draw(id, spec);
+  }
   resizeCharts();
 }
 
@@ -760,6 +980,23 @@ async function start() {
     window.addEventListener("hashchange", () => showPage(location.hash.slice(1)));
     window.addEventListener("resize", resizeCharts);
     document.addEventListener("themechange", repaintCharts);
+    // 卡片和表格都是动态生成的，用一次委托处理所有类型胶囊、片名与抽屉关闭。
+    document.addEventListener("click", (event) => {
+      const pill = event.target.closest("[data-genre]");
+      if (pill) {
+        selectGenre(pill.dataset.genre);
+        return;
+      }
+      const name = event.target.closest("[data-movie-id]");
+      if (name) {
+        openMovie(name.dataset.movieId);
+        return;
+      }
+      if (event.target.closest("[data-drawer-close]")) closeDrawer();
+    });
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") closeDrawer();
+    });
     showPage(location.hash.slice(1));
   } catch (error) {
     byId("load-status").hidden = false;
