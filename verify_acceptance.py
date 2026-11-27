@@ -20,7 +20,7 @@ def check(condition, description):
 def table_counts():
     with connect() as db, db.cursor() as cursor:
         counts = {}
-        for table in ("job_runs", "popular_movies", "movie_titles", "analysis_results"):
+        for table in ("job_runs", "popular_movies", "movie_titles", "analysis_results", "movie_catalog"):
             cursor.execute(f"SELECT COUNT(*) FROM {table}")
             counts[table] = cursor.fetchone()[0]
     return counts
@@ -68,10 +68,49 @@ def verify_routes(run_id):
     high = catalog(page=999999, page_size=10)
     check(low["page"] == 1 and high["page"] == high["pages"] and 0 < len(high["movies"]) <= 10,
           "Catalog clamps page bounds")
+    # 目录表存在时，检索必须走 SQL 分页：总数与目录规模一致，分页数按每页条数计算。
+    counts = table_counts()
+    check(counts["movie_catalog"] == metrics["overview"]["movies"],
+          "Catalog table holds the full movie directory")
+    check(catalog(page=1, page_size=100)["pages"] == (metrics["overview"]["movies"] + 99) // 100,
+          "Catalog paginates through SQL with the requested page size")
     for route in ("/api/analysis", "/api/catalog", "/api/recommendations/89"):
         response = client.get(route, query_string={"run": "acceptance-missing-run"})
         check(response.status_code == 404 and "批次" in response.get_json()["error"],
               f"{route} returns a JSON 404 for an unknown batch")
+
+
+def verify_legacy_page():
+    """只导入单榜批次时，首页应退回旧的热门榜页面，接口不应返回分析快照。"""
+    candidates = sorted((ROOT / "artifacts").glob("popular-*"))
+    if not candidates:
+        print("SKIP 没有 popular-* 批次，跳过单榜页面验收", flush=True)
+        return
+    run_id = candidates[-1].name
+    database = f"spark_movie_legacy_{uuid4().hex[:12]}"
+    options = connection_options()
+    previous = os.environ.get("MYSQL_DATABASE")
+    os.environ["MYSQL_DATABASE"] = database
+    with mysql.connector.connect(**options) as admin, admin.cursor() as cursor:
+        cursor.execute(f"CREATE DATABASE `{database}` CHARACTER SET utf8mb4")
+        try:
+            command = [sys.executable, str(ROOT / "run_popular_movies.py"), "--import-run", run_id]
+            subprocess.run(command, check=True, cwd=ROOT, stdout=subprocess.DEVNULL)
+            client = app.test_client()
+            home = client.get("/")
+            check(home.status_code == 200 and "热门电影榜" in home.get_data(as_text=True),
+                  "Single-ranking batch falls back to the legacy homepage")
+            check(client.get("/api/analysis").status_code == 404, "Legacy batch has no analysis snapshot")
+            movies = client.get("/api/popular-movies").get_json()["movies"]
+            check(len(movies) == 10 and movies[0]["movie_id"] == 356,
+                  "Legacy batch still serves the popular ranking")
+        finally:
+            cursor.execute(f"DROP DATABASE `{database}`")
+    if previous is None:
+        os.environ.pop("MYSQL_DATABASE", None)
+    else:
+        os.environ["MYSQL_DATABASE"] = previous
+    print("PASS legacy homepage database removed", flush=True)
 
 
 def main():
@@ -95,6 +134,7 @@ def main():
         finally:
             cursor.execute(f"DROP DATABASE `{database}`")
     print("PASS isolated restore database removed", flush=True)
+    verify_legacy_page()
 
 
 if __name__ == "__main__":
