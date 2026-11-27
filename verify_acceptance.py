@@ -95,6 +95,10 @@ def verify_routes(run_id):
     check([row["count"] for row in prefs["genres"]] == sorted((row["count"] for row in prefs["genres"]), reverse=True)
           and [row["rating"] for row in prefs["movies"]] == sorted((row["rating"] for row in prefs["movies"]), reverse=True),
           "User preference is sorted by frequency and rating")
+    # 推荐理由需要完整类型分布，不能只靠前三名；两处的次数必须对得上。
+    check(len(prefs["genre_stats"]) > len(prefs["genres"])
+          and all(prefs["genre_stats"][row["genre"]]["count"] == row["count"] for row in prefs["genres"]),
+          "User genre stats cover every rated type and agree with the top three")
     check(client.get("/api/users/9999/preferences", query_string={"run": run_id}).status_code == 404,
           "Unknown user preference returns a JSON 404")
 
